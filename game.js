@@ -5,7 +5,9 @@ const maxFrameSeconds = 0.25;
 const azimuthStepDegrees = 1;
 const stormDurationSeconds = 180;
 const stormWarningSeconds = 45;
-const maximumCampaignLevel = 4;
+const maximumCampaignLevel = 5;
+const magneticPulsePeriodSeconds = 18;
+const magneticPulseDurationSeconds = 6;
 const ambientTemperatureMean = 20;
 const ambientTemperatureAmplitude = 12;
 const ambientTemperatureCycleSeconds = 180;
@@ -2699,6 +2701,154 @@ function initializeTidalEddyRelayLevel() {
   levelSnapshot = null;
 }
 
+function initializeMagneticMaelstromLevel() {
+  if (gameState.currentlevel !== 5) {
+    return;
+  }
+
+  const capstanX = canvasWidth * 0.48;
+  const bargeX = canvasWidth * 0.84;
+  const northLaneY = canvasHeight * 0.39;
+  const southLaneY = canvasHeight * 0.68;
+  const bargeLength = Math.min(98, Math.max(62, canvasWidth * 0.3));
+  const bargeBeam = Math.min(38, Math.max(28, canvasWidth * 0.13));
+  const berthWidth = Math.min(128, Math.max(84, canvasWidth * 0.22));
+  const berthHeight = Math.min(60, Math.max(40, canvasHeight * 0.09));
+  const berthX = Math.max(8, canvasWidth * 0.04);
+  const galeRadius = Math.max(
+    80,
+    Math.min(canvasWidth * 0.44, canvasHeight * 0.24)
+  );
+  const eddyRadius = Math.max(
+    80,
+    Math.min(canvasWidth * 0.35, canvasHeight * 0.17)
+  );
+  const laneDefinitions = [
+    { y: northLaneY, assignedBargeIndex: 0 },
+    { y: southLaneY, assignedBargeIndex: 1 },
+  ];
+
+  gameState.stormduration = 150;
+  gameState.ambienttemperaturecycle = 36;
+  gameState.capstans = laneDefinitions.map((lane) => ({
+    x: capstanX,
+    y: lane.y,
+    radius: 31,
+    rotation: 0,
+    toothCount: 16,
+    haulingAzimuth: 90,
+    pawlEngaged: true,
+    assignedBargeIndex: lane.assignedBargeIndex,
+    chainLength: bargeX - capstanX + 3,
+    chainTakeUpPerTooth: 5,
+    chainStiffness: 28,
+    maxHaulForce: 1350,
+  }));
+  gameState.barges = laneDefinitions.map((lane) => ({
+    x: bargeX,
+    y: lane.y,
+    vx: 0,
+    vy: 0,
+    rotation: 0,
+    length: bargeLength,
+    beam: bargeBeam,
+    collisionRadius: bargeBeam / 2,
+    mass: 1000,
+    waterDrag: 0.18,
+    alignmentRate: 3,
+    hullIntegrity: 100,
+    maxHullIntegrity: 100,
+  }));
+  gameState.shoals = [
+    {
+      vertices: [
+        { x: canvasWidth * 0.34, y: canvasHeight * 0.49 },
+        { x: canvasWidth * 0.42, y: canvasHeight * 0.47 },
+        { x: canvasWidth * 0.58, y: canvasHeight * 0.48 },
+        { x: canvasWidth * 0.68, y: canvasHeight * 0.515 },
+        { x: canvasWidth * 0.63, y: canvasHeight * 0.56 },
+        { x: canvasWidth * 0.48, y: canvasHeight * 0.575 },
+        { x: canvasWidth * 0.36, y: canvasHeight * 0.54 },
+      ],
+    },
+    {
+      vertices: [
+        { x: canvasWidth * 0.2, y: canvasHeight * 0.49 },
+        { x: canvasWidth * 0.34, y: canvasHeight * 0.465 },
+        { x: canvasWidth * 0.4, y: canvasHeight * 0.49 },
+        { x: canvasWidth * 0.34, y: canvasHeight * 0.525 },
+        { x: canvasWidth * 0.22, y: canvasHeight * 0.52 },
+      ],
+    },
+    {
+      vertices: [
+        { x: canvasWidth * 0.62, y: canvasHeight * 0.52 },
+        { x: canvasWidth * 0.76, y: canvasHeight * 0.49 },
+        { x: canvasWidth * 0.82, y: canvasHeight * 0.535 },
+        { x: canvasWidth * 0.72, y: canvasHeight * 0.57 },
+        { x: canvasWidth * 0.62, y: canvasHeight * 0.56 },
+      ],
+    },
+  ];
+  gameState.currentzones = [
+    {
+      x: canvasWidth * 0.74,
+      y: northLaneY,
+      radius: galeRadius,
+      vx: 20,
+      vy: 18,
+      oscillationFrequency: 0.055,
+      phase: Math.PI / 2,
+    },
+    {
+      x: canvasWidth * 0.74,
+      y: southLaneY,
+      radius: galeRadius,
+      vx: -20,
+      vy: -18,
+      oscillationFrequency: 0.047,
+      phase: Math.PI / 2 + 0.7,
+    },
+    {
+      x: canvasWidth * 0.55,
+      y: canvasHeight * 0.44,
+      radius: eddyRadius,
+      vx: 0,
+      vy: 0,
+      eddyStrength: 24,
+      oscillationFrequency: 0.075,
+      phase: 0,
+    },
+    {
+      x: canvasWidth * 0.55,
+      y: canvasHeight * 0.56,
+      radius: eddyRadius,
+      vx: 0,
+      vy: 0,
+      eddyStrength: -24,
+      oscillationFrequency: 0.065,
+      phase: 0,
+    },
+  ];
+  gameState.moorings = laneDefinitions.map((lane) => ({
+    x: berthX,
+    y: lane.y - berthHeight / 2,
+    width: berthWidth,
+    height: berthHeight,
+    maxDockingSpeed: 6,
+    assignedBargeIndex: lane.assignedBargeIndex,
+  }));
+  gameState.activecapstanindex = 0;
+  levelSnapshot = null;
+}
+
+function getMagneticPulseEnvelope() {
+  const pulseAge = stormJitterTime % magneticPulsePeriodSeconds;
+  const halfDuration = magneticPulseDurationSeconds / 2;
+  const strength = Math.max(0, 1 - Math.abs(pulseAge - halfDuration) / halfDuration);
+  return strength * strength * (3 - 2 * strength);
+}
+
 function getStormMagneticDriftDegrees() {
   const remaining = Math.max(0, gameState.stormtimer);
   const urgency = Math.max(0, Math.min(1, (stormWarningSeconds - remaining) / stormWarningSeconds));
@@ -2706,7 +2856,16 @@ function getStormMagneticDriftDegrees() {
     Math.sin(stormJitterTime * 31)
     + 0.45 * Math.sin(stormJitterTime * 47)
   ) / 1.45;
-  return oscillation * urgency * 0.85;
+  const stormDrift = oscillation * urgency * 0.85;
+  if (gameState.currentlevel !== 5) {
+    return stormDrift;
+  }
+
+  const pulse = (
+    Math.sin(stormJitterTime * 29)
+    + 0.5 * Math.sin(stormJitterTime * 47)
+  ) / 1.5;
+  return stormDrift + getMagneticPulseEnvelope() * pulse * 7.5;
 }
 
 function releasePointerCrank() {
@@ -2788,6 +2947,7 @@ function advanceLevel() {
   initializeCrossCurrentStraitLevel();
   initializeSplitReefChannelsLevel();
   initializeTidalEddyRelayLevel();
+  initializeMagneticMaelstromLevel();
   beginCurrentLevel();
   captureLevelSnapshot();
 }
@@ -3173,6 +3333,74 @@ function drawTidalEddyTutorial(targetContext) {
   });
 }
 
+function drawMagneticMaelstromTutorial(targetContext) {
+  if (
+    gameState.currentlevel !== 5
+    || gameState.gamestate !== "playing"
+    || gameState.capstans.length < 2
+    || gameState.currentzones.length < 2
+    || gameState.moorings.length < 2
+  ) {
+    return;
+  }
+
+  const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
+  const timerX = Math.max(12, canvasWidth - timerWidth - 16);
+  const narrowChart = canvasWidth < 420;
+  const panelX = 16;
+  const panelY = narrowChart ? 60 : 16;
+  const panelWidth = narrowChart
+    ? Math.max(0, canvasWidth - 32)
+    : Math.max(0, Math.min(168, timerX - 24));
+  if (panelWidth < 64) {
+    return;
+  }
+
+  const pulseActive = getMagneticPulseEnvelope() > 0.05;
+  const pulseAge = stormJitterTime % magneticPulsePeriodSeconds;
+  const pulseAdvice = pulseActive
+    ? "DECLINATION PULSE / ACTIVE"
+    : `NEXT MAG PULSE / ${Math.ceil(magneticPulsePeriodSeconds - pulseAge)}S`;
+  const tideVelocity = getCurrentZoneState(gameState.currentzones[0]).vx;
+  const tideDirection = tideVelocity > 0.15
+    ? "EAST"
+    : tideVelocity < -0.15
+      ? "WEST"
+      : "EASING";
+  const expansion = gameState.ambienttemp > ambientTemperatureMean;
+
+  targetContext.save();
+  targetContext.fillStyle = "rgba(239, 226, 198, 0.9)";
+  targetContext.fillRect(panelX, panelY, panelWidth, 80);
+  targetContext.strokeStyle = chartStyle.sepiaMuted;
+  targetContext.lineWidth = 0.8;
+  targetContext.strokeRect(panelX, panelY, panelWidth, 80);
+  [
+    "CHART 05 / MAGNETIC MAELSTROM",
+    "1/2 OR TAB: SELECT RIG",
+    "W/S CRAB CENTRAL SHOALS",
+    "D WIND / SPACE PAWL",
+    expansion ? "EXPANSION / SPRINT BOTH RIGS" : "CONTRACTION / PAWL ON",
+    pulseAdvice,
+    `TIDE REVERSAL / ${tideDirection}`,
+  ].forEach((line, index) => {
+    drawMonospaceText(targetContext, line, panelX + 6, panelY + 8 + index * 10, {
+      size: index === 0 ? 6.7 : 6.3,
+      weight: index === 0 || index === 4 || (index === 5 && pulseActive) ? "bold" : "normal",
+      color: index === 0
+        ? chartStyle.sepiaInk
+        : index === 4
+          ? expansion ? "#315c66" : "#963f2d"
+          : index === 5 && pulseActive
+            ? "#963f2d"
+            : "#315c66",
+      baseline: "middle",
+      maxWidth: Math.max(0, panelWidth - 12),
+    });
+  });
+  targetContext.restore();
+}
+
 function drawGameOutcomeOverlay(targetContext) {
   const outcomes = {
     "chart-cleared": {
@@ -3365,6 +3593,7 @@ function render() {
     drawCrossCurrentTutorial(context);
     drawSplitReefTutorial(context);
     drawTidalEddyTutorial(context);
+    drawMagneticMaelstromTutorial(context);
   }
   if (gameState.gamestate !== "playing") {
     drawGameOutcomeOverlay(context);
