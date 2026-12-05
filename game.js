@@ -364,6 +364,23 @@ function getActiveCapstan() {
   return gameState.capstans[index];
 }
 
+function getCapstanToothCount(capstan) {
+  const toothCount = capstan.toothCount ?? 16;
+  if (!Number.isInteger(toothCount) || toothCount < 8) {
+    throw new TypeError("Capstan toothCount must be an integer of at least 8.");
+  }
+  return toothCount;
+}
+
+function crankCapstan(capstan) {
+  const toothCount = getCapstanToothCount(capstan);
+  const rotation = capstan.rotation ?? 0;
+  if (!Number.isFinite(rotation)) {
+    throw new TypeError("Capstan rotation must be a finite number.");
+  }
+  capstan.rotation = (rotation + (Math.PI * 2) / toothCount) % (Math.PI * 2);
+}
+
 function handleKeyDown(event) {
   const key = event.key.toLowerCase();
   const aimStep = key === "w" || event.key === "ArrowUp"
@@ -400,15 +417,131 @@ function handleKeyDown(event) {
     return;
   }
 
-  const toothCount = capstan.toothCount ?? 16;
-  if (!Number.isInteger(toothCount) || toothCount < 8) {
-    throw new TypeError("Capstan toothCount must be an integer of at least 8.");
+  crankCapstan(capstan);
+}
+
+function findCapstanAt(x, y) {
+  let closestIndex = -1;
+  let closestDistance = Infinity;
+
+  for (let index = 0; index < gameState.capstans.length; index += 1) {
+    const capstan = gameState.capstans[index];
+    const radius = capstan.radius ?? 34;
+    if (
+      !Number.isFinite(capstan.x)
+      || !Number.isFinite(capstan.y)
+      || !Number.isFinite(radius)
+      || radius <= 0
+    ) {
+      throw new TypeError("Capstans require finite coordinates and a positive radius.");
+    }
+
+    const distance = Math.hypot(x - capstan.x, y - capstan.y);
+    const hitRadius = radius * 1.9;
+    if (distance <= hitRadius && distance < closestDistance) {
+      closestDistance = distance;
+      closestIndex = index;
+    }
   }
-  const rotation = capstan.rotation ?? 0;
-  if (!Number.isFinite(rotation)) {
-    throw new TypeError("Capstan rotation must be a finite number.");
+
+  return closestIndex;
+}
+
+function pointerPosition(event) {
+  const bounds = canvas.getBoundingClientRect();
+  return {
+    x: event.clientX - bounds.left,
+    y: event.clientY - bounds.top,
+  };
+}
+
+let pointerCrank = null;
+
+function handlePointerDown(event) {
+  if (pointerCrank || (event.pointerType === "mouse" && event.button !== 0)) {
+    return;
   }
-  capstan.rotation = (rotation + (Math.PI * 2) / toothCount) % (Math.PI * 2);
+
+  const position = pointerPosition(event);
+  const capstanIndex = findCapstanAt(position.x, position.y);
+  if (capstanIndex === -1) {
+    return;
+  }
+
+  event.preventDefault();
+  const capstan = gameState.capstans[capstanIndex];
+  capstan.haulingAzimuth = capstan.haulingAzimuth ?? 0;
+  const distance = Math.hypot(position.x - capstan.x, position.y - capstan.y);
+  pointerCrank = {
+    pointerId: event.pointerId,
+    capstanIndex,
+    lastAngle: distance < capstan.radius * 0.35
+      ? null
+      : Math.atan2(position.y - capstan.y, position.x - capstan.x),
+    accumulatedAngle: 0,
+  };
+  gameState.activecapstanindex = capstanIndex;
+  canvas.setPointerCapture(event.pointerId);
+  canvas.style.cursor = "grabbing";
+}
+
+function handlePointerMove(event) {
+  if (!pointerCrank) {
+    const position = pointerPosition(event);
+    canvas.style.cursor = findCapstanAt(position.x, position.y) === -1 ? "" : "grab";
+    return;
+  }
+  if (event.pointerId !== pointerCrank.pointerId) {
+    return;
+  }
+
+  event.preventDefault();
+  const capstan = gameState.capstans[pointerCrank.capstanIndex];
+  if (!capstan) {
+    pointerCrank = null;
+    canvas.style.cursor = "";
+    return;
+  }
+
+  const position = pointerPosition(event);
+  const deltaX = position.x - capstan.x;
+  const deltaY = position.y - capstan.y;
+  if (Math.hypot(deltaX, deltaY) < capstan.radius * 0.35) {
+    pointerCrank.lastAngle = null;
+    return;
+  }
+
+  const angle = Math.atan2(deltaY, deltaX);
+  if (pointerCrank.lastAngle === null) {
+    pointerCrank.lastAngle = angle;
+    return;
+  }
+
+  let angleDelta = angle - pointerCrank.lastAngle;
+  if (angleDelta > Math.PI) {
+    angleDelta -= Math.PI * 2;
+  } else if (angleDelta < -Math.PI) {
+    angleDelta += Math.PI * 2;
+  }
+  pointerCrank.lastAngle = angle;
+
+  if (angleDelta <= 0) {
+    return;
+  }
+
+  pointerCrank.accumulatedAngle += angleDelta;
+  const ratchetStep = (Math.PI * 2) / getCapstanToothCount(capstan);
+  while (pointerCrank.accumulatedAngle >= ratchetStep) {
+    crankCapstan(capstan);
+    pointerCrank.accumulatedAngle -= ratchetStep;
+  }
+}
+
+function endPointerCrank(event) {
+  if (pointerCrank && event.pointerId === pointerCrank.pointerId) {
+    pointerCrank = null;
+    canvas.style.cursor = "";
+  }
 }
 
 let canvasWidth = 0;
@@ -747,5 +880,10 @@ function frame(timestamp) {
 
 window.addEventListener("resize", resizeCanvas);
 window.addEventListener("keydown", handleKeyDown);
+canvas.addEventListener("pointerdown", handlePointerDown);
+canvas.addEventListener("pointermove", handlePointerMove);
+canvas.addEventListener("pointerup", endPointerCrank);
+canvas.addEventListener("pointercancel", endPointerCrank);
+canvas.addEventListener("lostpointercapture", endPointerCrank);
 resizeCanvas();
 window.requestAnimationFrame(frame);
