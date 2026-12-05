@@ -252,6 +252,117 @@ function drawCapstan(targetContext, capstan) {
   targetContext.restore();
 }
 
+function drawBearingIndicator(targetContext, capstan) {
+  const { x, y } = capstan;
+  const radius = capstan.radius ?? 34;
+  const azimuth = capstan.haulingAzimuth;
+  const distance = capstan.haulDistance ?? radius * 4;
+
+  if (
+    !Number.isFinite(azimuth)
+    || azimuth < 0
+    || azimuth >= 360
+    || !Number.isFinite(distance)
+    || distance <= 0
+  ) {
+    throw new TypeError("Active capstans require an azimuth from 0 to 359.999... degrees and a positive haul distance.");
+  }
+
+  const bearingRadians = (azimuth * Math.PI) / 180;
+  const directionX = Math.sin(bearingRadians);
+  const directionY = -Math.cos(bearingRadians);
+  const endpointX = x + directionX * distance;
+  const endpointY = y + directionY * distance;
+  const arcRadius = radius * 1.65;
+  const arcStart = -Math.PI / 2;
+  const arcEnd = arcStart + bearingRadians;
+
+  targetContext.beginPath();
+  targetContext.arc(x, y, arcRadius, arcStart, arcEnd);
+  strokeInk(targetContext, chartStyle.brass, 1.5);
+
+  const arcEndX = x + Math.cos(arcEnd) * arcRadius;
+  const arcEndY = y + Math.sin(arcEnd) * arcRadius;
+  const tangentX = -Math.sin(arcEnd);
+  const tangentY = Math.cos(arcEnd);
+  const arrowSize = Math.max(4, radius * 0.12);
+  targetContext.beginPath();
+  targetContext.moveTo(arcEndX, arcEndY);
+  targetContext.lineTo(
+    arcEndX - tangentX * arrowSize + Math.cos(arcEnd) * arrowSize * 0.45,
+    arcEndY - tangentY * arrowSize + Math.sin(arcEnd) * arrowSize * 0.45
+  );
+  targetContext.moveTo(arcEndX, arcEndY);
+  targetContext.lineTo(
+    arcEndX - tangentX * arrowSize - Math.cos(arcEnd) * arrowSize * 0.45,
+    arcEndY - tangentY * arrowSize - Math.sin(arcEnd) * arrowSize * 0.45
+  );
+  strokeInk(targetContext, chartStyle.brass, 1.2);
+
+  drawProjectionLine(
+    targetContext,
+    x,
+    y,
+    endpointX,
+    endpointY,
+    { color: "rgba(91, 62, 34, 0.62)", width: 1.1 }
+  );
+
+  targetContext.save();
+  targetContext.translate(x, y);
+  targetContext.rotate(bearingRadians);
+  const needleLength = Math.min(distance, radius * 1.7);
+  const needleWidth = radius * 0.12;
+  targetContext.beginPath();
+  targetContext.moveTo(0, -needleLength);
+  targetContext.lineTo(-needleWidth, -needleLength * 0.38);
+  targetContext.lineTo(0, 0);
+  targetContext.closePath();
+  fillBrass(targetContext, "#8f3f2d");
+  targetContext.beginPath();
+  targetContext.moveTo(0, -needleLength);
+  targetContext.lineTo(needleWidth, -needleLength * 0.38);
+  targetContext.lineTo(0, 0);
+  targetContext.closePath();
+  fillBrass(targetContext, "#e0bd78");
+  targetContext.beginPath();
+  targetContext.moveTo(0, 0);
+  targetContext.lineTo(0, needleLength * 0.32);
+  strokeInk(targetContext, chartStyle.sepiaInk, needleWidth * 0.55);
+  targetContext.restore();
+
+  targetContext.beginPath();
+  targetContext.arc(endpointX, endpointY, 2.5, 0, Math.PI * 2);
+  fillBrass(targetContext, chartStyle.brass);
+
+  const labelAngle = arcStart + bearingRadians / 2;
+  const labelRadius = arcRadius + 12;
+  drawMonospaceText(
+    targetContext,
+    `AZ ${String(azimuth).padStart(3, "0")}°`,
+    x + Math.cos(labelAngle) * labelRadius,
+    y + Math.sin(labelAngle) * labelRadius,
+    {
+      size: 10,
+      weight: "bold",
+      color: chartStyle.sepiaInk,
+      align: "center",
+      baseline: "middle",
+    }
+  );
+}
+
+function getActiveCapstan() {
+  const index = gameState.activecapstanindex;
+  if (index === -1) {
+    return null;
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= gameState.capstans.length) {
+    throw new RangeError("activecapstanindex must refer to an existing capstan or be -1.");
+  }
+  return gameState.capstans[index];
+}
+
 let canvasWidth = 0;
 let canvasHeight = 0;
 let canvasPixelRatio = 0;
@@ -567,6 +678,11 @@ function render() {
 
   for (const capstan of gameState.capstans) {
     drawCapstan(context, capstan);
+  }
+
+  const activeCapstan = getActiveCapstan();
+  if (activeCapstan) {
+    drawBearingIndicator(context, activeCapstan);
   }
 }
 
