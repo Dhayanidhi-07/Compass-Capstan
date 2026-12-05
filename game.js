@@ -52,6 +52,117 @@ function createGrainTile(pixelRatio) {
   return tile;
 }
 
+function drawRhumbLines(backgroundContext, centerX, centerY, inset, width, height) {
+  const halfWidth = width / 2 - inset;
+  const halfHeight = height / 2 - inset;
+
+  backgroundContext.save();
+  backgroundContext.beginPath();
+  backgroundContext.rect(inset, inset, width - inset * 2, height - inset * 2);
+  backgroundContext.clip();
+  backgroundContext.setLineDash([4, 8]);
+
+  for (let i = 0; i < 16; i += 1) {
+    const angle = (Math.PI * i) / 16;
+    const directionX = Math.cos(angle);
+    const directionY = Math.sin(angle);
+    const distance = Math.min(
+      halfWidth / Math.abs(directionX),
+      halfHeight / Math.abs(directionY)
+    );
+
+    backgroundContext.beginPath();
+    backgroundContext.moveTo(
+      centerX - directionX * distance,
+      centerY - directionY * distance
+    );
+    backgroundContext.lineTo(
+      centerX + directionX * distance,
+      centerY + directionY * distance
+    );
+    backgroundContext.strokeStyle = i % 4 === 0
+      ? "rgba(101, 69, 39, 0.17)"
+      : "rgba(101, 69, 39, 0.09)";
+    backgroundContext.lineWidth = i % 4 === 0 ? 0.9 : 0.65;
+    backgroundContext.stroke();
+  }
+
+  backgroundContext.restore();
+}
+
+function drawCompassRose(backgroundContext, centerX, centerY, radius) {
+  backgroundContext.save();
+  backgroundContext.translate(centerX, centerY);
+  backgroundContext.lineJoin = "round";
+
+  const points = [];
+  for (let i = 0; i < 32; i += 1) {
+    const pointRadius = i % 4 === 0
+      ? radius
+      : i % 4 === 2
+        ? radius * 0.62
+        : radius * 0.28;
+    const angle = -Math.PI / 2 + (Math.PI * i) / 16;
+    points.push({
+      x: Math.cos(angle) * pointRadius,
+      y: Math.sin(angle) * pointRadius,
+    });
+  }
+
+  for (let i = 0; i < points.length; i += 1) {
+    const current = points[i];
+    const next = points[(i + 1) % points.length];
+    backgroundContext.beginPath();
+    backgroundContext.moveTo(0, 0);
+    backgroundContext.lineTo(current.x, current.y);
+    backgroundContext.lineTo(next.x, next.y);
+    backgroundContext.closePath();
+    backgroundContext.fillStyle = i % 2 === 0
+      ? "rgba(105, 72, 39, 0.095)"
+      : "rgba(180, 139, 81, 0.07)";
+    backgroundContext.fill();
+    backgroundContext.strokeStyle = "rgba(91, 62, 34, 0.13)";
+    backgroundContext.lineWidth = 0.55;
+    backgroundContext.stroke();
+  }
+
+  backgroundContext.beginPath();
+  points.forEach((point, index) => {
+    if (index === 0) {
+      backgroundContext.moveTo(point.x, point.y);
+    } else {
+      backgroundContext.lineTo(point.x, point.y);
+    }
+  });
+  backgroundContext.closePath();
+  backgroundContext.strokeStyle = "rgba(88, 59, 32, 0.36)";
+  backgroundContext.lineWidth = 0.9;
+  backgroundContext.stroke();
+
+  backgroundContext.beginPath();
+  backgroundContext.arc(0, 0, radius * 0.35, 0, Math.PI * 2);
+  backgroundContext.arc(0, 0, radius * 0.15, 0, Math.PI * 2);
+  backgroundContext.strokeStyle = "rgba(88, 59, 32, 0.34)";
+  backgroundContext.lineWidth = 0.7;
+  backgroundContext.stroke();
+
+  const labelSize = radius < 55 ? 8 : 10;
+  backgroundContext.font = `bold ${labelSize}px Georgia, serif`;
+  backgroundContext.fillStyle = "rgba(83, 58, 34, 0.5)";
+  backgroundContext.textAlign = "center";
+  backgroundContext.textBaseline = "middle";
+  backgroundContext.fillText("N", 0, -radius - labelSize * 0.85);
+  backgroundContext.fillText("E", radius + labelSize * 0.85, 0);
+  backgroundContext.fillText("S", 0, radius + labelSize * 0.85);
+  backgroundContext.fillText("W", -radius - labelSize * 0.85, 0);
+
+  backgroundContext.beginPath();
+  backgroundContext.arc(0, 0, radius * 0.045, 0, Math.PI * 2);
+  backgroundContext.fillStyle = "rgba(83, 58, 34, 0.48)";
+  backgroundContext.fill();
+  backgroundContext.restore();
+}
+
 function createParchmentBackground(width, height, pixelRatio) {
   const background = document.createElement("canvas");
   background.width = Math.round(width * pixelRatio);
@@ -124,6 +235,14 @@ function createParchmentBackground(width, height, pixelRatio) {
     backgroundContext.lineWidth = major ? 1 : 0.65;
     backgroundContext.stroke();
   }
+
+  drawRhumbLines(backgroundContext, centerX, centerY, inset, width, height);
+  drawCompassRose(
+    backgroundContext,
+    centerX,
+    centerY,
+    Math.min(innerWidth, innerHeight) * 0.14
+  );
 
   backgroundContext.strokeStyle = "rgba(91, 62, 34, 0.42)";
   backgroundContext.lineWidth = 1;
