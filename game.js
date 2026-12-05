@@ -396,6 +396,7 @@ function drawBarge(targetContext, barge) {
     throw new TypeError("Barges require finite position and velocity, plus positive length and beam.");
   }
 
+  const hull = getBargeHullState(barge);
   targetContext.save();
   targetContext.translate(x, y);
   targetContext.rotate(rotation);
@@ -488,6 +489,34 @@ function drawBarge(targetContext, barge) {
     targetContext.closePath();
     fillBrass(targetContext, "rgba(58, 95, 104, 0.9)");
   }
+
+  const hullGaugeWidth = Math.min(56, Math.max(32, length * 0.48));
+  const hullGaugeX = x - hullGaugeWidth / 2;
+  const hullGaugeY = y - beam / 2 - 10;
+  const hullRatio = hull.integrity / hull.maximum;
+  targetContext.fillStyle = "rgba(57, 42, 30, 0.72)";
+  targetContext.fillRect(hullGaugeX, hullGaugeY, hullGaugeWidth, 4);
+  targetContext.fillStyle = hullRatio > 0.55
+    ? "rgba(74, 105, 73, 0.9)"
+    : hullRatio > 0.25
+      ? "rgba(167, 122, 59, 0.95)"
+      : "rgba(166, 54, 43, 0.95)";
+  targetContext.fillRect(hullGaugeX + 1, hullGaugeY + 1, (hullGaugeWidth - 2) * hullRatio, 2);
+}
+
+function getBargeHullState(barge) {
+  const maximum = barge.maxHullIntegrity ?? 100;
+  const integrity = barge.hullIntegrity ?? maximum;
+  if (
+    !Number.isFinite(maximum)
+    || maximum <= 0
+    || !Number.isFinite(integrity)
+    || integrity < 0
+    || integrity > maximum
+  ) {
+    throw new TypeError("Barge hull integrity must be between zero and a positive maxHullIntegrity.");
+  }
+  return { integrity, maximum };
 }
 
 function updateBarge(barge, deltaSeconds) {
@@ -544,6 +573,193 @@ function updateBarge(barge, deltaSeconds) {
   } else {
     barge.angularVelocity = angularVelocity * Math.exp(-alignmentRate * deltaSeconds);
   }
+}
+
+function getShoalGeometry(shoal) {
+  const vertices = shoal.vertices;
+  if (!Array.isArray(vertices) || vertices.length < 3) {
+    throw new TypeError("Shoals require at least three finite polygon vertices.");
+  }
+
+  let doubleArea = 0;
+  let centroidXSum = 0;
+  let centroidYSum = 0;
+  for (let index = 0; index < vertices.length; index += 1) {
+    const vertex = vertices[index];
+    const next = vertices[(index + 1) % vertices.length];
+    if (
+      !vertex
+      || !next
+      || !Number.isFinite(vertex.x)
+      || !Number.isFinite(vertex.y)
+      || !Number.isFinite(next.x)
+      || !Number.isFinite(next.y)
+    ) {
+      throw new TypeError("Shoal vertices must have finite x and y coordinates.");
+    }
+
+    const cross = vertex.x * next.y - next.x * vertex.y;
+    doubleArea += cross;
+    centroidXSum += (vertex.x + next.x) * cross;
+    centroidYSum += (vertex.y + next.y) * cross;
+  }
+  if (Math.abs(doubleArea) < 0.000001) {
+    throw new TypeError("Shoal polygon vertices must enclose a non-zero area.");
+  }
+
+  return {
+    vertices,
+    winding: Math.sign(doubleArea),
+    centroidX: centroidXSum / (3 * doubleArea),
+    centroidY: centroidYSum / (3 * doubleArea),
+  };
+}
+
+function isPointInsidePolygon(x, y, vertices) {
+  let inside = false;
+  for (let index = 0, previous = vertices.length - 1; index < vertices.length; previous = index, index += 1) {
+    const currentVertex = vertices[index];
+    const previousVertex = vertices[previous];
+    const crossesRay = (currentVertex.y > y) !== (previousVertex.y > y);
+    if (
+      crossesRay
+      && x < (
+        (previousVertex.x - currentVertex.x) * (y - currentVertex.y)
+      ) / (previousVertex.y - currentVertex.y) + currentVertex.x
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function findCircleShoalCollision(x, y, radius, shoal) {
+  const geometry = getShoalGeometry(shoal);
+  const inside = isPointInsidePolygon(x, y, geometry.vertices);
+  let nearestDistanceSquared = Infinity;
+  let nearestX = 0;
+  let nearestY = 0;
+  let outwardX = 0;
+  let outwardY = 0;
+
+  for (let index = 0; index < geometry.vertices.length; index += 1) {
+    const start = geometry.vertices[index];
+    const end = geometry.vertices[(index + 1) % geometry.vertices.length];
+    const edgeX = end.x - start.x;
+    const edgeY = end.y - start.y;
+    const edgeLengthSquared = edgeX * edgeX + edgeY * edgeY;
+    if (edgeLengthSquared === 0) {
+      continue;
+    }
+
+    const projection = Math.max(0, Math.min(
+      1,
+      ((x - start.x) * edgeX + (y - start.y) * edgeY) / edgeLengthSquared
+    ));
+    const closestX = start.x + edgeX * projection;
+    const closestY = start.y + edgeY * projection;
+    const dx = x - closestX;
+    const dy = y - closestY;
+    const distanceSquared = dx * dx + dy * dy;
+    if (distanceSquared < nearestDistanceSquared) {
+      nearestDistanceSquared = distanceSquared;
+      nearestX = closestX;
+      nearestY = closestY;
+      const edgeLength = Math.sqrt(edgeLengthSquared);
+      outwardX = (geometry.winding * edgeY) / edgeLength;
+      outwardY = (-geometry.winding * edgeX) / edgeLength;
+    }
+  }
+
+  const distance = Math.sqrt(nearestDistanceSquared);
+  if (!inside && distance > radius) {
+    return null;
+  }
+
+  let normalX = outwardX;
+  let normalY = outwardY;
+  if (!inside && distance > 0.000001) {
+    normalX = (x - nearestX) / distance;
+    normalY = (y - nearestY) / distance;
+  }
+  return {
+    normalX,
+    normalY,
+    penetration: inside ? radius + distance : radius - distance,
+  };
+}
+
+function drawShoals(targetContext) {
+  for (const shoal of gameState.shoals) {
+    const geometry = getShoalGeometry(shoal);
+    targetContext.beginPath();
+    geometry.vertices.forEach((vertex, index) => {
+      if (index === 0) {
+        targetContext.moveTo(vertex.x, vertex.y);
+      } else {
+        targetContext.lineTo(vertex.x, vertex.y);
+      }
+    });
+    targetContext.closePath();
+    targetContext.fillStyle = "rgba(104, 79, 53, 0.16)";
+    targetContext.fill();
+    strokeInk(targetContext, "rgba(78, 56, 37, 0.86)", 1.8);
+
+    for (const scale of [0.78, 0.56, 0.34]) {
+      targetContext.beginPath();
+      geometry.vertices.forEach((vertex, index) => {
+        const x = geometry.centroidX + (vertex.x - geometry.centroidX) * scale;
+        const y = geometry.centroidY + (vertex.y - geometry.centroidY) * scale;
+        if (index === 0) {
+          targetContext.moveTo(x, y);
+        } else {
+          targetContext.lineTo(x, y);
+        }
+      });
+      targetContext.closePath();
+      strokeInk(targetContext, "rgba(78, 56, 37, 0.5)", 0.9);
+    }
+  }
+}
+
+function resolveBargeShoalCollisions(barge) {
+  const collisionRadius = barge.collisionRadius ?? (barge.beam ?? 42) / 2;
+  if (!Number.isFinite(collisionRadius) || collisionRadius <= 0) {
+    throw new TypeError("Barge collisionRadius must be a positive finite number.");
+  }
+
+  const restitution = barge.collisionRestitution ?? 0.42;
+  const damageScale = barge.shoalDamageScale ?? 4.5;
+  if (
+    !Number.isFinite(restitution)
+    || restitution < 0
+    || restitution > 1
+    || !Number.isFinite(damageScale)
+    || damageScale < 0
+  ) {
+    throw new TypeError("Barge collisionRestitution must be between zero and one and shoalDamageScale non-negative.");
+  }
+
+  let collided = false;
+  for (const shoal of gameState.shoals) {
+    const collision = findCircleShoalCollision(barge.x, barge.y, collisionRadius, shoal);
+    if (!collision) {
+      continue;
+    }
+
+    collided = true;
+    barge.x += collision.normalX * (collision.penetration + 0.01);
+    barge.y += collision.normalY * (collision.penetration + 0.01);
+    const inwardSpeed = barge.vx * collision.normalX + barge.vy * collision.normalY;
+    if (inwardSpeed < 0) {
+      const impactSpeed = -inwardSpeed;
+      barge.vx -= (1 + restitution) * inwardSpeed * collision.normalX;
+      barge.vy -= (1 + restitution) * inwardSpeed * collision.normalY;
+      const hull = getBargeHullState(barge);
+      barge.hullIntegrity = Math.max(0, hull.integrity - impactSpeed * damageScale);
+    }
+  }
+  return collided;
 }
 
 function getCurrentZoneState(zone) {
@@ -1732,6 +1948,7 @@ function update(deltaSeconds) {
   }
   for (const barge of gameState.barges) {
     updateBarge(barge, deltaSeconds);
+    resolveBargeShoalCollisions(barge);
   }
 }
 
@@ -1741,6 +1958,7 @@ function render() {
     context.drawImage(backgroundCanvas, 0, 0, canvasWidth, canvasHeight);
   }
 
+  drawShoals(context);
   drawCurrentZones(context);
   drawCurrentStreamlines(context);
 
