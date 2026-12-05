@@ -449,6 +449,9 @@ function updateBarge(barge, deltaSeconds) {
   const angularVelocity = barge.angularVelocity ?? 0;
   const waterDrag = barge.waterDrag ?? 0.16;
   const alignmentRate = barge.alignmentRate ?? 2.8;
+  const mass = barge.mass ?? 1000;
+  const forceX = barge.forceX ?? 0;
+  const forceY = barge.forceY ?? 0;
 
   if (
     !Number.isFinite(barge.x)
@@ -461,6 +464,10 @@ function updateBarge(barge, deltaSeconds) {
     || waterDrag < 0
     || !Number.isFinite(alignmentRate)
     || alignmentRate <= 0
+    || !Number.isFinite(mass)
+    || mass <= 0
+    || !Number.isFinite(forceX)
+    || !Number.isFinite(forceY)
     || !Number.isFinite(deltaSeconds)
     || deltaSeconds < 0
   ) {
@@ -468,8 +475,10 @@ function updateBarge(barge, deltaSeconds) {
   }
 
   const damping = Math.exp(-waterDrag * deltaSeconds);
-  barge.vx = vx * damping;
-  barge.vy = vy * damping;
+  barge.vx = (vx + (forceX / mass) * deltaSeconds) * damping;
+  barge.vy = (vy + (forceY / mass) * deltaSeconds) * damping;
+  barge.forceX = 0;
+  barge.forceY = 0;
   barge.x += barge.vx * deltaSeconds;
   barge.y += barge.vy * deltaSeconds;
   barge.rotation = rotation;
@@ -484,6 +493,50 @@ function updateBarge(barge, deltaSeconds) {
   } else {
     barge.angularVelocity = angularVelocity * Math.exp(-alignmentRate * deltaSeconds);
   }
+}
+
+function updateCapstanHaul(capstan, deltaSeconds) {
+  const barge = getAssignedBarge(capstan);
+  if (!barge) {
+    return;
+  }
+
+  const { distance, chainLength } = ensureChainLength(capstan, barge);
+  const chainPhase = capstan.chainPhase ?? 0;
+  const chainMotion = capstan.chainMotion ?? 0;
+  const chainMotionDirection = capstan.chainMotionDirection ?? 1;
+  const chainStiffness = capstan.chainStiffness ?? 18;
+  const maxHaulForce = capstan.maxHaulForce ?? 1600;
+  const forceX = barge.forceX ?? 0;
+  const forceY = barge.forceY ?? 0;
+
+  if (
+    !Number.isFinite(chainPhase)
+    || !Number.isFinite(chainMotion)
+    || chainMotion < 0
+    || ![1, -1].includes(chainMotionDirection)
+    || !Number.isFinite(chainStiffness)
+    || chainStiffness <= 0
+    || !Number.isFinite(maxHaulForce)
+    || maxHaulForce <= 0
+    || !Number.isFinite(forceX)
+    || !Number.isFinite(forceY)
+  ) {
+    throw new TypeError("Capstan chain motion and haul force parameters must be valid finite values.");
+  }
+
+  capstan.chainPhase = ((chainPhase + chainMotionDirection * chainMotion * deltaSeconds) % 1 + 1) % 1;
+  capstan.chainMotion = chainMotion * Math.exp(-4 * deltaSeconds);
+
+  const extension = distance - chainLength;
+  if (extension <= 0) {
+    return;
+  }
+
+  const azimuthRadians = (capstan.haulingAzimuth * Math.PI) / 180;
+  const tension = Math.min(maxHaulForce, extension * chainStiffness);
+  barge.forceX = forceX - Math.sin(azimuthRadians) * tension;
+  barge.forceY = forceY + Math.cos(azimuthRadians) * tension;
 }
 
 function drawBearingIndicator(targetContext, capstan) {
@@ -642,6 +695,130 @@ function getCapstanToothCount(capstan) {
   return toothCount;
 }
 
+function getAssignedBarge(capstan) {
+  const bargeIndex = capstan.assignedBargeIndex;
+  if (bargeIndex === undefined || bargeIndex === -1) {
+    return null;
+  }
+  if (!Number.isInteger(bargeIndex) || bargeIndex < 0 || bargeIndex >= gameState.barges.length) {
+    throw new RangeError("assignedBargeIndex must refer to an existing barge or be -1.");
+  }
+  return gameState.barges[bargeIndex];
+}
+
+function ensureChainLength(capstan, barge) {
+  const dx = barge.x - capstan.x;
+  const dy = barge.y - capstan.y;
+  if (![capstan.x, capstan.y, barge.x, barge.y].every(Number.isFinite)) {
+    throw new TypeError("Linked capstans and barges require finite coordinates.");
+  }
+
+  const distance = Math.hypot(dx, dy);
+  if (capstan.chainLength === undefined) {
+    capstan.chainLength = distance + Math.max(16, distance * 0.08);
+  }
+  if (!Number.isFinite(capstan.chainLength) || capstan.chainLength <= 0) {
+    throw new TypeError("Capstan chainLength must be a positive finite number.");
+  }
+
+  if (capstan.haulingAzimuth === undefined) {
+    capstan.haulingAzimuth = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+  }
+  if (!Number.isFinite(capstan.haulingAzimuth) || capstan.haulingAzimuth < 0 || capstan.haulingAzimuth >= 360) {
+    throw new TypeError("Linked capstan haulingAzimuth must be between 0 and 360 degrees.");
+  }
+  return { distance, chainLength: capstan.chainLength };
+}
+
+function drawCapstanChain(targetContext, capstan) {
+  const barge = getAssignedBarge(capstan);
+  if (!barge) {
+    return;
+  }
+
+  const { distance, chainLength } = ensureChainLength(capstan, barge);
+  const slack = Math.max(0, chainLength - distance);
+  const controlX = (capstan.x + barge.x) / 2;
+  const controlY = (capstan.y + barge.y) / 2 + Math.min(42, 3 + slack * 0.55);
+  const curvePoint = (t) => {
+    const inverse = 1 - t;
+    return {
+      x: inverse * inverse * capstan.x + 2 * inverse * t * controlX + t * t * barge.x,
+      y: inverse * inverse * capstan.y + 2 * inverse * t * controlY + t * t * barge.y,
+    };
+  };
+
+  let curveLength = 0;
+  let previousPoint = curvePoint(0);
+  for (let i = 1; i <= 24; i += 1) {
+    const point = curvePoint(i / 24);
+    curveLength += Math.hypot(point.x - previousPoint.x, point.y - previousPoint.y);
+    previousPoint = point;
+  }
+
+  const linkCount = Math.min(300, Math.max(2, Math.floor(curveLength / 8)));
+  const rawPhase = capstan.chainPhase ?? 0;
+  if (!Number.isFinite(rawPhase)) {
+    throw new TypeError("Capstan chainPhase must be a finite number.");
+  }
+  const phase = ((rawPhase % 1) + 1) % 1;
+
+  targetContext.save();
+  targetContext.beginPath();
+  targetContext.moveTo(capstan.x, capstan.y);
+  targetContext.quadraticCurveTo(controlX, controlY, barge.x, barge.y);
+  targetContext.strokeStyle = "rgba(64, 53, 39, 0.62)";
+  targetContext.lineWidth = 1.4;
+  targetContext.stroke();
+
+  for (let i = 0; i < linkCount; i += 1) {
+    const t = ((i + 0.5 + phase) % linkCount) / linkCount;
+    const point = curvePoint(t);
+    const tangentX = 2 * (1 - t) * (controlX - capstan.x) + 2 * t * (barge.x - controlX);
+    const tangentY = 2 * (1 - t) * (controlY - capstan.y) + 2 * t * (barge.y - controlY);
+    const angle = Math.atan2(tangentY, tangentX);
+
+    targetContext.beginPath();
+    targetContext.ellipse(point.x, point.y, 4.2, 2.2, angle, 0, Math.PI * 2);
+    fillBrass(targetContext, i % 2 === 0 ? "#8f7855" : "#b39a6f");
+    strokeInk(targetContext, "rgba(58, 46, 31, 0.82)", 0.7);
+  }
+
+  targetContext.restore();
+}
+
+function setChainMotion(capstan, direction) {
+  const motion = capstan.chainMotion ?? 0;
+  if (!Number.isFinite(motion) || motion < 0) {
+    throw new TypeError("Capstan chainMotion must be a non-negative finite number.");
+  }
+  capstan.chainMotion = Math.max(motion, 3.5);
+  capstan.chainMotionDirection = direction;
+}
+
+function adjustChainLength(capstan, amount) {
+  const barge = getAssignedBarge(capstan);
+  if (!barge) {
+    return;
+  }
+  const { chainLength } = ensureChainLength(capstan, barge);
+  const takeUpPerTooth = capstan.chainTakeUpPerTooth ?? 5;
+  const minimumLength = capstan.minimumChainLength ?? 8;
+  if (
+    !Number.isFinite(takeUpPerTooth)
+    || takeUpPerTooth <= 0
+    || !Number.isFinite(minimumLength)
+    || minimumLength <= 0
+  ) {
+    throw new TypeError("Capstan chain take-up and minimum length must be positive finite numbers.");
+  }
+
+  capstan.chainLength = amount < 0
+    ? Math.max(minimumLength, chainLength - takeUpPerTooth)
+    : chainLength + takeUpPerTooth;
+  setChainMotion(capstan, amount < 0 ? 1 : -1);
+}
+
 function crankCapstan(capstan) {
   const toothCount = getCapstanToothCount(capstan);
   const rotation = capstan.rotation ?? 0;
@@ -649,6 +826,7 @@ function crankCapstan(capstan) {
     throw new TypeError("Capstan rotation must be a finite number.");
   }
   capstan.rotation = (rotation + (Math.PI * 2) / toothCount) % (Math.PI * 2);
+  adjustChainLength(capstan, -1);
 }
 
 function unwindCapstan(capstan) {
@@ -661,6 +839,7 @@ function unwindCapstan(capstan) {
     throw new TypeError("Capstan rotation must be a finite number.");
   }
   capstan.rotation = (rotation - (Math.PI * 2) / toothCount + Math.PI * 2) % (Math.PI * 2);
+  adjustChainLength(capstan, 1);
   return true;
 }
 
@@ -1159,6 +1338,9 @@ function resizeCanvas() {
 }
 
 function update(deltaSeconds) {
+  for (const capstan of gameState.capstans) {
+    updateCapstanHaul(capstan, deltaSeconds);
+  }
   for (const barge of gameState.barges) {
     updateBarge(barge, deltaSeconds);
   }
@@ -1168,6 +1350,10 @@ function render() {
   context.clearRect(0, 0, canvasWidth, canvasHeight);
   if (backgroundCanvas) {
     context.drawImage(backgroundCanvas, 0, 0, canvasWidth, canvasHeight);
+  }
+
+  for (const capstan of gameState.capstans) {
+    drawCapstanChain(context, capstan);
   }
 
   const activeCapstan = getActiveCapstan();
