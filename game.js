@@ -941,7 +941,7 @@ function getCurrentZoneState(zone) {
     || !Number.isFinite(eddyStrength)
   ) {
     throw new TypeError(
-      "Current zones require finite coordinates, velocity, phase, a positive radius, and non-negative oscillationFrequency."
+      "Current zones require finite coordinates, velocity, phase, and eddyStrength, a positive radius, and non-negative oscillationFrequency."
     );
   }
   const oscillation = Math.sin(phase);
@@ -1076,7 +1076,7 @@ function drawCurrentStreamlines(targetContext) {
     const seedSpacing = Math.max(22, Math.min(42, current.radius / 4));
     const seedCount = Math.min(
       11,
-      Math.max(hasEddy ? 6 : 3, Math.floor((current.radius * 1.4) / seedSpacing) + 1)
+      Math.max(hasEddy ? 5 : 3, Math.floor((current.radius * 1.4) / seedSpacing) + 1)
     );
     const streamAlpha = Math.min(0.62, 0.24 + speed * 0.025);
     const dashSpeed = speed * 2;
@@ -1114,6 +1114,42 @@ function drawCurrentStreamlines(targetContext) {
   }
 }
 
+function drawCurrentArrow(targetContext, x, y, velocity, spacing) {
+  const speed = Math.hypot(velocity.vx, velocity.vy);
+  if (speed < 0.01) {
+    return;
+  }
+
+  const directionX = velocity.vx / speed;
+  const directionY = velocity.vy / speed;
+  const arrowLength = Math.min(spacing * 0.62, 12 + speed * 0.35);
+  const headLength = Math.min(5, arrowLength * 0.32);
+  const angle = Math.atan2(directionY, directionX);
+  const endX = x + directionX * arrowLength;
+  const endY = y + directionY * arrowLength;
+  targetContext.save();
+  targetContext.strokeStyle = "rgba(49, 92, 102, 0.58)";
+  targetContext.fillStyle = "rgba(49, 92, 102, 0.68)";
+  targetContext.lineWidth = 1.25;
+  targetContext.beginPath();
+  targetContext.moveTo(x, y);
+  targetContext.lineTo(endX, endY);
+  targetContext.stroke();
+  targetContext.beginPath();
+  targetContext.moveTo(endX, endY);
+  targetContext.lineTo(
+    endX - Math.cos(angle - 0.55) * headLength,
+    endY - Math.sin(angle - 0.55) * headLength
+  );
+  targetContext.lineTo(
+    endX - Math.cos(angle + 0.55) * headLength,
+    endY - Math.sin(angle + 0.55) * headLength
+  );
+  targetContext.closePath();
+  targetContext.fill();
+  targetContext.restore();
+}
+
 function drawCurrentZones(targetContext) {
   for (const zone of gameState.currentzones) {
     const current = getCurrentZoneState(zone);
@@ -1135,6 +1171,17 @@ function drawCurrentZones(targetContext) {
       continue;
     }
 
+    if (hasEddy && Math.hypot(current.vx, current.vy) < 0.01) {
+      for (let index = 0; index < 8; index += 1) {
+        const angle = (index / 8) * Math.PI * 2;
+        const x = current.x + Math.cos(angle) * current.radius * 0.55;
+        const y = current.y + Math.sin(angle) * current.radius * 0.55;
+        const velocity = getCurrentZoneVelocityAt(current, x, y);
+        drawCurrentArrow(targetContext, x, y, velocity, spacing);
+      }
+      continue;
+    }
+
     for (let column = -extent; column <= extent; column += 1) {
       for (let row = -extent; row <= extent; row += 1) {
         const x = current.x + column * spacing;
@@ -1144,38 +1191,7 @@ function drawCurrentZones(targetContext) {
         }
 
         const velocity = getCurrentZoneVelocityAt(current, x, y);
-        const speed = Math.hypot(velocity.vx, velocity.vy);
-        if (speed < 0.01) {
-          continue;
-        }
-        const directionX = velocity.vx / speed;
-        const directionY = velocity.vy / speed;
-        const arrowLength = Math.min(spacing * 0.62, 12 + speed * 0.35);
-        const headLength = Math.min(5, arrowLength * 0.32);
-        const angle = Math.atan2(directionY, directionX);
-        const endX = x + directionX * arrowLength;
-        const endY = y + directionY * arrowLength;
-        targetContext.save();
-        targetContext.strokeStyle = "rgba(49, 92, 102, 0.58)";
-        targetContext.fillStyle = "rgba(49, 92, 102, 0.68)";
-        targetContext.lineWidth = 1.25;
-        targetContext.beginPath();
-        targetContext.moveTo(x, y);
-        targetContext.lineTo(endX, endY);
-        targetContext.stroke();
-        targetContext.beginPath();
-        targetContext.moveTo(endX, endY);
-        targetContext.lineTo(
-          endX - Math.cos(angle - 0.55) * headLength,
-          endY - Math.sin(angle - 0.55) * headLength
-        );
-        targetContext.lineTo(
-          endX - Math.cos(angle + 0.55) * headLength,
-          endY - Math.sin(angle + 0.55) * headLength
-        );
-        targetContext.closePath();
-        targetContext.fill();
-        targetContext.restore();
+        drawCurrentArrow(targetContext, x, y, velocity, spacing);
       }
     }
   }
@@ -2542,6 +2558,147 @@ function initializeSplitReefChannelsLevel() {
   levelSnapshot = null;
 }
 
+function initializeTidalEddyRelayLevel() {
+  if (gameState.currentlevel !== 4) {
+    return;
+  }
+
+  const capstanX = canvasWidth * 0.48;
+  const bargeX = canvasWidth * 0.86;
+  const northLaneY = canvasHeight * 0.39;
+  const southLaneY = canvasHeight * 0.68;
+  const bargeLength = Math.min(96, Math.max(60, canvasWidth * 0.29));
+  const bargeBeam = Math.min(36, Math.max(26, canvasWidth * 0.12));
+  const berthWidth = Math.min(128, Math.max(84, canvasWidth * 0.22));
+  const berthHeight = Math.min(60, Math.max(40, canvasHeight * 0.09));
+  const berthX = Math.max(8, canvasWidth * 0.04);
+  const tidalRadius = Math.max(
+    70,
+    Math.min(canvasWidth * 0.28, canvasHeight * 0.18)
+  );
+  const eddyRadius = Math.max(
+    70,
+    Math.min(canvasWidth * 0.35, canvasHeight * 0.145)
+  );
+  const laneDefinitions = [
+    { y: northLaneY, assignedBargeIndex: 0 },
+    { y: southLaneY, assignedBargeIndex: 1 },
+  ];
+
+  gameState.stormduration = 210;
+  gameState.ambienttemperaturecycle = 72;
+  gameState.capstans = laneDefinitions.map((lane) => ({
+    x: capstanX,
+    y: lane.y,
+    radius: 31,
+    rotation: 0,
+    toothCount: 16,
+    haulingAzimuth: 90,
+    pawlEngaged: true,
+    assignedBargeIndex: lane.assignedBargeIndex,
+    chainLength: bargeX - capstanX + 2,
+    chainTakeUpPerTooth: 5,
+    chainStiffness: 26,
+    maxHaulForce: 1250,
+  }));
+  gameState.barges = laneDefinitions.map((lane) => ({
+    x: bargeX,
+    y: lane.y,
+    vx: 0,
+    vy: 0,
+    rotation: 0,
+    length: bargeLength,
+    beam: bargeBeam,
+    collisionRadius: bargeBeam / 2,
+    mass: 950,
+    waterDrag: 0.22,
+    alignmentRate: 2.8,
+    hullIntegrity: 100,
+    maxHullIntegrity: 100,
+  }));
+  gameState.shoals = [
+    {
+      vertices: [
+        { x: canvasWidth * 0.34, y: canvasHeight * 0.49 },
+        { x: canvasWidth * 0.42, y: canvasHeight * 0.465 },
+        { x: canvasWidth * 0.56, y: canvasHeight * 0.48 },
+        { x: canvasWidth * 0.67, y: canvasHeight * 0.505 },
+        { x: canvasWidth * 0.64, y: canvasHeight * 0.55 },
+        { x: canvasWidth * 0.51, y: canvasHeight * 0.565 },
+        { x: canvasWidth * 0.38, y: canvasHeight * 0.54 },
+      ],
+    },
+    {
+      vertices: [
+        { x: canvasWidth * 0.24, y: canvasHeight * 0.465 },
+        { x: canvasWidth * 0.37, y: canvasHeight * 0.45 },
+        { x: canvasWidth * 0.43, y: canvasHeight * 0.48 },
+        { x: canvasWidth * 0.35, y: canvasHeight * 0.505 },
+        { x: canvasWidth * 0.23, y: canvasHeight * 0.495 },
+      ],
+    },
+    {
+      vertices: [
+        { x: canvasWidth * 0.61, y: canvasHeight * 0.52 },
+        { x: canvasWidth * 0.73, y: canvasHeight * 0.505 },
+        { x: canvasWidth * 0.8, y: canvasHeight * 0.53 },
+        { x: canvasWidth * 0.72, y: canvasHeight * 0.565 },
+        { x: canvasWidth * 0.62, y: canvasHeight * 0.56 },
+      ],
+    },
+  ];
+  gameState.currentzones = [
+    {
+      x: canvasWidth * 0.74,
+      y: northLaneY,
+      radius: tidalRadius,
+      vx: 10,
+      vy: 2,
+      oscillationFrequency: 0.025,
+      phase: Math.PI / 2,
+    },
+    {
+      x: canvasWidth * 0.74,
+      y: southLaneY,
+      radius: tidalRadius,
+      vx: 10,
+      vy: -2,
+      oscillationFrequency: 0.025,
+      phase: Math.PI / 2,
+    },
+    {
+      x: canvasWidth * 0.55,
+      y: canvasHeight * 0.44,
+      radius: eddyRadius,
+      vx: 0,
+      vy: 0,
+      eddyStrength: 17,
+      oscillationFrequency: 0.04,
+      phase: 0,
+    },
+    {
+      x: canvasWidth * 0.55,
+      y: canvasHeight * 0.56,
+      radius: eddyRadius,
+      vx: 0,
+      vy: 0,
+      eddyStrength: -17,
+      oscillationFrequency: 0.04,
+      phase: 0,
+    },
+  ];
+  gameState.moorings = laneDefinitions.map((lane) => ({
+    x: berthX,
+    y: lane.y - berthHeight / 2,
+    width: berthWidth,
+    height: berthHeight,
+    maxDockingSpeed: 7,
+    assignedBargeIndex: lane.assignedBargeIndex,
+  }));
+  gameState.activecapstanindex = 0;
+  levelSnapshot = null;
+}
+
 function getStormMagneticDriftDegrees() {
   const remaining = Math.max(0, gameState.stormtimer);
   const urgency = Math.max(0, Math.min(1, (stormWarningSeconds - remaining) / stormWarningSeconds));
@@ -2630,6 +2787,7 @@ function advanceLevel() {
   levelSnapshot = null;
   initializeCrossCurrentStraitLevel();
   initializeSplitReefChannelsLevel();
+  initializeTidalEddyRelayLevel();
   beginCurrentLevel();
   captureLevelSnapshot();
 }
@@ -2936,6 +3094,85 @@ function drawSplitReefTutorial(targetContext) {
   );
 }
 
+function drawTidalEddyTutorial(targetContext) {
+  if (
+    gameState.currentlevel !== 4
+    || gameState.gamestate !== "playing"
+    || gameState.capstans.length < 2
+    || gameState.currentzones.length < 4
+    || gameState.moorings.length < 2
+  ) {
+    return;
+  }
+
+  const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
+  const timerX = Math.max(12, canvasWidth - timerWidth - 16);
+  const narrowChart = canvasWidth < 420;
+  const panelX = 16;
+  const panelY = narrowChart ? 60 : 16;
+  const panelWidth = narrowChart
+    ? Math.max(0, canvasWidth - 32)
+    : Math.max(0, Math.min(168, timerX - 24));
+  if (panelWidth < 64) {
+    return;
+  }
+
+  const tideVelocity = getCurrentZoneState(gameState.currentzones[0]).vx;
+  const tideDirection = tideVelocity > 0.15
+    ? "EAST"
+    : tideVelocity < -0.15
+      ? "WEST"
+      : "EASING";
+  const expansionAdvice = gameState.ambienttemp > ambientTemperatureMean
+    ? "EXPANSION / SPRINT BOTH RIGS"
+    : "CONTRACTION / PAWL ON";
+
+  targetContext.save();
+  targetContext.fillStyle = "rgba(239, 226, 198, 0.9)";
+  targetContext.fillRect(panelX, panelY, panelWidth, 80);
+  targetContext.strokeStyle = chartStyle.sepiaMuted;
+  targetContext.lineWidth = 0.8;
+  targetContext.strokeRect(panelX, panelY, panelWidth, 80);
+  [
+    "CHART 04 / TIDAL EDDY",
+    "1/2 OR TAB: SELECT RIG",
+    "W/S CRAB CENTRAL SHOALS",
+    "D WIND / SPACE PAWL",
+    expansionAdvice,
+    `TIDE REVERSAL / ${tideDirection}`,
+  ].forEach((line, index) => {
+    drawMonospaceText(targetContext, line, panelX + 6, panelY + 9 + index * 12, {
+      size: index === 0 ? 7 : 6.7,
+      weight: index === 0 || index === 4 ? "bold" : "normal",
+      color: index === 0
+        ? chartStyle.sepiaInk
+        : index === 4
+          ? gameState.ambienttemp > ambientTemperatureMean ? "#315c66" : "#963f2d"
+          : "#315c66",
+      baseline: "middle",
+      maxWidth: Math.max(0, panelWidth - 12),
+    });
+  });
+  targetContext.restore();
+
+  drawMonospaceText(targetContext, "EDDY / CW", gameState.currentzones[2].x, gameState.currentzones[2].y, {
+    size: 6.5,
+    weight: "bold",
+    color: "#315c66",
+    align: "center",
+    baseline: "middle",
+    maxWidth: canvasWidth * 0.32,
+  });
+  drawMonospaceText(targetContext, "EDDY / CCW", gameState.currentzones[3].x, gameState.currentzones[3].y, {
+    size: 6.5,
+    weight: "bold",
+    color: "#315c66",
+    align: "center",
+    baseline: "middle",
+    maxWidth: canvasWidth * 0.32,
+  });
+}
+
 function drawGameOutcomeOverlay(targetContext) {
   const outcomes = {
     "chart-cleared": {
@@ -3127,6 +3364,7 @@ function render() {
     drawStarterTutorial(context);
     drawCrossCurrentTutorial(context);
     drawSplitReefTutorial(context);
+    drawTidalEddyTutorial(context);
   }
   if (gameState.gamestate !== "playing") {
     drawGameOutcomeOverlay(context);
