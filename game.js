@@ -43,8 +43,178 @@ const gameState = {
   moorings: [],
 };
 
+let soundAudioContext = null;
+let soundNoiseBuffer = null;
+let soundUnavailableWarningShown = false;
+const capstanSoundStates = new WeakMap();
+
 if (!context) {
   throw new Error("Unable to create a 2D canvas context.");
+}
+
+function getSoundAudioContext() {
+  if (soundAudioContext) {
+    return soundAudioContext;
+  }
+
+  const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextConstructor) {
+    if (!soundUnavailableWarningShown) {
+      console.warn("Web Audio is unavailable; procedural sound effects are disabled.");
+      soundUnavailableWarningShown = true;
+    }
+    return null;
+  }
+
+  soundAudioContext = new AudioContextConstructor();
+  const noiseLength = Math.ceil(soundAudioContext.sampleRate * 0.3);
+  soundNoiseBuffer = soundAudioContext.createBuffer(
+    1,
+    noiseLength,
+    soundAudioContext.sampleRate
+  );
+  const noiseSamples = soundNoiseBuffer.getChannelData(0);
+  for (let index = 0; index < noiseLength; index += 1) {
+    const fade = 1 - index / noiseLength;
+    noiseSamples[index] = (Math.random() * 2 - 1) * fade;
+  }
+  return soundAudioContext;
+}
+
+function unlockSoundAudio() {
+  const audio = getSoundAudioContext();
+  if (audio && audio.state === "suspended") {
+    audio.resume().catch((error) => {
+      console.warn("Unable to resume procedural sound effects.", error);
+    });
+  }
+}
+
+function getPlayableSoundAudioContext() {
+  return soundAudioContext && soundAudioContext.state !== "closed"
+    ? soundAudioContext
+    : null;
+}
+
+function scheduleSoundTone(audio, frequency, endFrequency, startTime, duration, volume, type = "sine") {
+  const oscillator = audio.createOscillator();
+  const envelope = audio.createGain();
+  oscillator.type = type;
+  oscillator.frequency.setValueAtTime(frequency, startTime);
+  if (endFrequency > 0) {
+    oscillator.frequency.exponentialRampToValueAtTime(endFrequency, startTime + duration);
+  }
+  envelope.gain.setValueAtTime(0.0001, startTime);
+  envelope.gain.exponentialRampToValueAtTime(volume, startTime + 0.008);
+  envelope.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+  oscillator.connect(envelope);
+  envelope.connect(audio.destination);
+  oscillator.start(startTime);
+  oscillator.stop(startTime + duration + 0.01);
+}
+
+function scheduleSoundNoise(audio, startTime, duration, frequency, volume, filterType = "bandpass") {
+  if (!soundNoiseBuffer) {
+    return;
+  }
+  const source = audio.createBufferSource();
+  const filter = audio.createBiquadFilter();
+  const envelope = audio.createGain();
+  source.buffer = soundNoiseBuffer;
+  filter.type = filterType;
+  filter.frequency.setValueAtTime(frequency, startTime);
+  filter.Q.setValueAtTime(0.8, startTime);
+  envelope.gain.setValueAtTime(0.0001, startTime);
+  envelope.gain.exponentialRampToValueAtTime(volume, startTime + 0.004);
+  envelope.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+  source.connect(filter);
+  filter.connect(envelope);
+  envelope.connect(audio.destination);
+  source.start(startTime, 0, duration);
+}
+
+function playRatchetClick() {
+  const audio = getPlayableSoundAudioContext();
+  if (!audio) {
+    return;
+  }
+  const now = audio.currentTime;
+  scheduleSoundNoise(audio, now, 0.025, 3200, 0.09, "highpass");
+  scheduleSoundTone(audio, 1750, 900, now, 0.018, 0.035, "triangle");
+}
+
+function playPawlClank(engaged) {
+  const audio = getPlayableSoundAudioContext();
+  if (!audio) {
+    return;
+  }
+  const now = audio.currentTime;
+  const frequency = engaged ? 760 : 510;
+  scheduleSoundNoise(audio, now, 0.11, frequency, 0.07);
+  scheduleSoundTone(audio, frequency * 0.8, 180, now, 0.16, 0.055, "triangle");
+}
+
+function playTensionCreak(tensionRatio) {
+  const audio = getPlayableSoundAudioContext();
+  if (!audio) {
+    return;
+  }
+  const now = audio.currentTime;
+  const pitch = 165 - Math.min(1, tensionRatio) * 55;
+  scheduleSoundNoise(audio, now, 0.2, 430, 0.045);
+  scheduleSoundTone(audio, pitch, pitch * 0.72, now, 0.19, 0.025, "sawtooth");
+}
+
+function playOutcomeChime(victory) {
+  const audio = getPlayableSoundAudioContext();
+  if (!audio) {
+    return;
+  }
+  const now = audio.currentTime;
+  const notes = victory
+    ? [523.25, 659.25, 783.99, 1046.5]
+    : [392, 311.13, 233.08];
+  for (let index = 0; index < notes.length; index += 1) {
+    const startTime = now + index * (victory ? 0.11 : 0.16);
+    scheduleSoundTone(
+      audio,
+      notes[index],
+      notes[index] * (victory ? 1 : 0.88),
+      startTime,
+      victory ? 0.24 : 0.38,
+      victory ? 0.085 : 0.075,
+      victory ? "sine" : "triangle"
+    );
+  }
+}
+
+function getCapstanSoundState(capstan) {
+  let state = capstanSoundStates.get(capstan);
+  if (!state) {
+    state = { creakCooldown: 0 };
+    capstanSoundStates.set(capstan, state);
+  }
+  return state;
+}
+
+function updateTensionSound(capstan, previousTension, tension) {
+  const threshold = getPawlSlipThreshold(capstan);
+  const previousRatio = previousTension / threshold;
+  const tensionRatio = tension / threshold;
+  const soundState = getCapstanSoundState(capstan);
+  if (
+    tensionRatio >= 0.35
+    && soundState.creakCooldown === 0
+    && (previousRatio < 0.35 || tensionRatio >= previousRatio + 0.06)
+  ) {
+    playTensionCreak(tensionRatio);
+    soundState.creakCooldown = tensionRatio >= 0.75 ? 0.7 : 1.1;
+  }
+}
+
+function updateCapstanSoundTimers(capstan, deltaSeconds) {
+  const soundState = getCapstanSoundState(capstan);
+  soundState.creakCooldown = Math.max(0, soundState.creakCooldown - deltaSeconds);
 }
 
 function strokeInk(targetContext, color = chartStyle.sepiaInk, width = 1) {
@@ -1250,6 +1420,8 @@ function applyPassiveBackdrive(capstan, extension, effectiveChainLength, deltaSe
 }
 
 function updateCapstanHaul(capstan, deltaSeconds) {
+  const previousTension = capstan.chainTension ?? 0;
+  updateCapstanSoundTimers(capstan, deltaSeconds);
   const slipTimer = capstan.pawlSlipTimer ?? 0;
   if (!Number.isFinite(slipTimer) || slipTimer < 0) {
     throw new TypeError("Capstan pawlSlipTimer must be a non-negative finite number.");
@@ -1320,6 +1492,7 @@ function updateCapstanHaul(capstan, deltaSeconds) {
   const tension = Math.min(maxHaulForce, extension * chainStiffness);
   capstan.chainTension = tension;
   capstan.haulTorque = tension * (capstan.radius ?? 34);
+  updateTensionSound(capstan, previousTension, tension);
   barge.forceX = forceX - Math.sin(azimuthRadians) * tension;
   barge.forceY = forceY + Math.cos(azimuthRadians) * tension;
 }
@@ -1694,6 +1867,7 @@ function crankCapstan(capstan) {
   }
   if (ensurePawlEngaged(capstan) && tension >= getPawlSlipThreshold(capstan)) {
     triggerPawlSlip(capstan);
+    playPawlClank(false);
     return false;
   }
 
@@ -1703,6 +1877,7 @@ function crankCapstan(capstan) {
   }
   capstan.rotation = (rotation + (Math.PI * 2) / toothCount) % (Math.PI * 2);
   adjustChainLength(capstan, -1);
+  playRatchetClick();
   return true;
 }
 
@@ -1771,6 +1946,7 @@ function handleKeyDown(event) {
     return;
   }
 
+  unlockSoundAudio();
   event.preventDefault();
   if ((crank || togglePawl) && event.repeat) {
     return;
@@ -1788,6 +1964,7 @@ function handleKeyDown(event) {
   ensurePawlEngaged(capstan);
   if (togglePawl) {
     capstan.pawlEngaged = !capstan.pawlEngaged;
+    playPawlClank(capstan.pawlEngaged);
     if (pointerCrank && pointerCrank.capstanIndex === gameState.activecapstanindex) {
       pointerCrank.accumulatedAngle = 0;
     }
@@ -1858,6 +2035,7 @@ function handlePointerDown(event) {
     return;
   }
 
+  unlockSoundAudio();
   event.preventDefault();
   const capstan = gameState.capstans[capstanIndex];
   selectCapstan(capstanIndex);
@@ -2883,6 +3061,11 @@ function releasePointerCrank() {
 function setGameOutcome(outcome) {
   gameState.gamestate = outcome;
   releasePointerCrank();
+  if (outcome === "chart-cleared" || outcome === "campaign-cleared") {
+    playOutcomeChime(true);
+  } else if (outcome === "route-blocked" || outcome === "hull-breached") {
+    playOutcomeChime(false);
+  }
 }
 
 function captureLevelSnapshot() {
