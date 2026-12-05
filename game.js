@@ -3,6 +3,9 @@ const context = canvas.getContext("2d");
 const stepSeconds = 1 / 60;
 const maxFrameSeconds = 0.25;
 const azimuthStepDegrees = 1;
+const ambientTemperatureMean = 20;
+const ambientTemperatureAmplitude = 12;
+const ambientTemperatureCycleSeconds = 180;
 const chartStyle = Object.freeze({
   sepiaInk: "#5b3e22",
   sepiaMuted: "rgba(91, 62, 34, 0.36)",
@@ -19,7 +22,8 @@ const gameState = {
   gamestate: "playing",
   currentlevel: 1,
   stormtimer: 0,
-  ambienttemp: 20,
+  ambienttemp: ambientTemperatureMean,
+  ambienttemperaturephase: 0,
   activecapstanindex: -1,
   capstans: [],
   barges: [],
@@ -1338,6 +1342,13 @@ function resizeCanvas() {
 }
 
 function update(deltaSeconds) {
+  gameState.ambienttemperaturephase = (
+    gameState.ambienttemperaturephase
+    + (Math.PI * 2 * deltaSeconds) / ambientTemperatureCycleSeconds
+  ) % (Math.PI * 2);
+  gameState.ambienttemp = ambientTemperatureMean
+    + ambientTemperatureAmplitude * Math.sin(gameState.ambienttemperaturephase);
+
   for (const capstan of gameState.capstans) {
     updateCapstanHaul(capstan, deltaSeconds);
   }
