@@ -3,6 +3,8 @@ const context = canvas.getContext("2d");
 const stepSeconds = 1 / 60;
 const maxFrameSeconds = 0.25;
 const azimuthStepDegrees = 1;
+const stormDurationSeconds = 180;
+const stormWarningSeconds = 45;
 const ambientTemperatureMean = 20;
 const ambientTemperatureAmplitude = 12;
 const ambientTemperatureCycleSeconds = 180;
@@ -25,7 +27,7 @@ const chartStyle = Object.freeze({
 const gameState = {
   gamestate: "playing",
   currentlevel: 1,
-  stormtimer: 0,
+  stormtimer: stormDurationSeconds,
   ambienttemp: ambientTemperatureMean,
   ambienttemperaturephase: 0,
   activecapstanindex: -1,
@@ -1223,6 +1225,9 @@ function drawBearingIndicator(targetContext, capstan) {
   }
 
   const bearingRadians = (azimuth * Math.PI) / 180;
+  const needleRadians = (
+    azimuth + getStormMagneticDriftDegrees()
+  ) * Math.PI / 180;
   const directionX = Math.sin(bearingRadians);
   const directionY = -Math.cos(bearingRadians);
   const endpointX = x + directionX * distance;
@@ -1264,7 +1269,7 @@ function drawBearingIndicator(targetContext, capstan) {
 
   targetContext.save();
   targetContext.translate(x, y);
-  targetContext.rotate(bearingRadians);
+  targetContext.rotate(needleRadians);
   const needleLength = Math.min(distance, radius * 1.7);
   const needleWidth = radius * 0.12;
   targetContext.beginPath();
@@ -1600,6 +1605,10 @@ function unwindCapstan(capstan) {
 }
 
 function handleKeyDown(event) {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+
   if (event.key === "Tab") {
     if (gameState.capstans.length === 0) {
       return;
@@ -1708,6 +1717,10 @@ function pointerPosition(event) {
 let pointerCrank = null;
 
 function handlePointerDown(event) {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+
   if (pointerCrank || (event.pointerType === "mouse" && event.button !== 0)) {
     return;
   }
@@ -1736,6 +1749,10 @@ function handlePointerDown(event) {
 }
 
 function handlePointerMove(event) {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+
   if (!pointerCrank) {
     const position = pointerPosition(event);
     canvas.style.cursor = findCapstanAt(position.x, position.y) === -1 ? "" : "grab";
@@ -1807,6 +1824,7 @@ let backgroundCanvas = null;
 let previousTime = 0;
 let accumulator = 0;
 let currentStreamlineTime = 0;
+let stormJitterTime = 0;
 
 function createGrainTile(pixelRatio) {
   const tileSize = 128;
@@ -2097,7 +2115,129 @@ function resizeCanvas() {
   backgroundCanvas = createParchmentBackground(canvasWidth, canvasHeight, pixelRatio);
 }
 
+function getStormMagneticDriftDegrees() {
+  const remaining = Math.max(0, gameState.stormtimer);
+  const urgency = Math.max(0, Math.min(1, (stormWarningSeconds - remaining) / stormWarningSeconds));
+  const oscillation = (
+    Math.sin(stormJitterTime * 31)
+    + 0.45 * Math.sin(stormJitterTime * 47)
+  ) / 1.45;
+  return oscillation * urgency * 0.85;
+}
+
+function triggerStormLoss() {
+  gameState.stormtimer = 0;
+  gameState.gamestate = "route-blocked";
+  if (pointerCrank) {
+    const activePointerId = pointerCrank.pointerId;
+    pointerCrank = null;
+    canvas.style.cursor = "";
+    if (canvas.hasPointerCapture(activePointerId)) {
+      canvas.releasePointerCapture(activePointerId);
+    }
+  }
+}
+
+function drawStormTimer(targetContext) {
+  if (!Number.isFinite(gameState.stormtimer) || gameState.stormtimer < 0) {
+    throw new TypeError("stormtimer must be a non-negative finite number.");
+  }
+  const totalSeconds = Math.ceil(gameState.stormtimer);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  const timerText = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  const panelWidth = Math.min(112, Math.max(84, canvasWidth - 24));
+  const panelHeight = 38;
+  const x = Math.max(12, canvasWidth - panelWidth - 16);
+  const y = 16;
+  const warning = gameState.stormtimer <= stormWarningSeconds;
+  const ink = warning ? "#9a4034" : chartStyle.sepiaInk;
+
+  targetContext.save();
+  targetContext.fillStyle = "rgba(242, 231, 207, 0.84)";
+  targetContext.fillRect(x, y, panelWidth, panelHeight);
+  targetContext.strokeStyle = warning ? "rgba(154, 64, 52, 0.72)" : chartStyle.sepiaMuted;
+  targetContext.lineWidth = 1;
+  targetContext.strokeRect(x, y, panelWidth, panelHeight);
+  drawMonospaceText(targetContext, "STORM", x + 8, y + 11, {
+    size: 8,
+    weight: "bold",
+    color: ink,
+    baseline: "middle",
+  });
+  drawMonospaceText(targetContext, timerText, x + panelWidth - 8, y + 26, {
+    size: 15,
+    weight: "bold",
+    color: ink,
+    align: "right",
+    baseline: "middle",
+  });
+  targetContext.restore();
+}
+
+function drawStormLossOverlay(targetContext) {
+  targetContext.save();
+  targetContext.fillStyle = "rgba(43, 34, 27, 0.64)";
+  targetContext.fillRect(0, 0, canvasWidth, canvasHeight);
+
+  const panelWidth = Math.max(0, Math.min(360, canvasWidth - 32));
+  const panelHeight = 146;
+  const x = (canvasWidth - panelWidth) / 2;
+  const y = (canvasHeight - panelHeight) / 2;
+  targetContext.fillStyle = "rgba(239, 226, 198, 0.97)";
+  targetContext.fillRect(x, y, panelWidth, panelHeight);
+  targetContext.strokeStyle = "#8f3f2d";
+  targetContext.lineWidth = 2;
+  targetContext.strokeRect(x, y, panelWidth, panelHeight);
+  drawSerifText(targetContext, "ROUTE BLOCKED", canvasWidth / 2, y + 38, {
+    size: 23,
+    weight: "bold",
+    color: "#6d3428",
+    align: "center",
+    baseline: "middle",
+    maxWidth: Math.max(0, panelWidth - 24),
+  });
+  drawMonospaceText(targetContext, "STORMS HAVE CLOSED", canvasWidth / 2, y + 76, {
+    size: 10,
+    weight: "bold",
+    color: chartStyle.sepiaInk,
+    align: "center",
+    baseline: "middle",
+  });
+  drawMonospaceText(targetContext, "THE PASSAGE", canvasWidth / 2, y + 93, {
+    size: 10,
+    weight: "bold",
+    color: chartStyle.sepiaInk,
+    align: "center",
+    baseline: "middle",
+  });
+  drawMonospaceText(targetContext, "TIME  00:00", canvasWidth / 2, y + 122, {
+    size: 11,
+    weight: "bold",
+    color: "#9a4034",
+    align: "center",
+    baseline: "middle",
+  });
+  targetContext.restore();
+}
+
 function update(deltaSeconds) {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds < 0) {
+    throw new TypeError("Game timestep must be a non-negative finite number.");
+  }
+  if (!Number.isFinite(gameState.stormtimer)) {
+    throw new TypeError("stormtimer must be a finite number.");
+  }
+
+  gameState.stormtimer = Math.max(0, gameState.stormtimer - deltaSeconds);
+  if (gameState.stormtimer === 0) {
+    triggerStormLoss();
+    return;
+  }
+  stormJitterTime += deltaSeconds;
   currentStreamlineTime = (currentStreamlineTime + deltaSeconds) % 3600;
   gameState.ambienttemperaturephase = (
     gameState.ambienttemperaturephase
@@ -2148,6 +2288,11 @@ function render() {
 
   if (activeCapstan) {
     drawBearingIndicator(context, activeCapstan);
+  }
+
+  drawStormTimer(context);
+  if (gameState.gamestate === "route-blocked") {
+    drawStormLossOverlay(context);
   }
 }
 
