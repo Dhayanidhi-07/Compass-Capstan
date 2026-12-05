@@ -325,6 +325,167 @@ function drawCapstan(targetContext, capstan, selected = false) {
   targetContext.restore();
 }
 
+function drawBarge(targetContext, barge) {
+  const { x, y } = barge;
+  const vx = barge.vx ?? 0;
+  const vy = barge.vy ?? 0;
+  const length = barge.length ?? 108;
+  const beam = barge.beam ?? 42;
+  const rotation = barge.rotation ?? 0;
+  const speed = Math.hypot(vx, vy);
+
+  if (
+    !Number.isFinite(x)
+    || !Number.isFinite(y)
+    || !Number.isFinite(vx)
+    || !Number.isFinite(vy)
+    || !Number.isFinite(length)
+    || !Number.isFinite(beam)
+    || !Number.isFinite(rotation)
+    || length <= 0
+    || beam <= 0
+  ) {
+    throw new TypeError("Barges require finite position and velocity, plus positive length and beam.");
+  }
+
+  targetContext.save();
+  targetContext.translate(x, y);
+  targetContext.rotate(rotation);
+
+  if (speed > 0.5) {
+    const wakeAlpha = Math.min(0.34, 0.1 + speed / 180);
+    targetContext.strokeStyle = `rgba(82, 124, 132, ${wakeAlpha})`;
+    targetContext.lineWidth = Math.max(0.8, beam * 0.025);
+    for (let i = 0; i < 3; i += 1) {
+      const spread = beam * (0.25 + i * 0.17);
+      targetContext.beginPath();
+      targetContext.moveTo(length * 0.38, 0);
+      targetContext.quadraticCurveTo(length * (0.62 + i * 0.08), -spread * 0.45, length * (0.8 + i * 0.08), -spread);
+      targetContext.moveTo(length * 0.38, 0);
+      targetContext.quadraticCurveTo(length * (0.62 + i * 0.08), spread * 0.45, length * (0.8 + i * 0.08), spread);
+      targetContext.stroke();
+    }
+  }
+
+  const hullGradient = targetContext.createLinearGradient(0, -beam / 2, 0, beam / 2);
+  hullGradient.addColorStop(0, "#70452a");
+  hullGradient.addColorStop(0.5, "#a87542");
+  hullGradient.addColorStop(1, "#633d26");
+  targetContext.beginPath();
+  targetContext.moveTo(length * 0.54, 0);
+  targetContext.lineTo(length * 0.3, -beam * 0.43);
+  targetContext.lineTo(-length * 0.37, -beam * 0.43);
+  targetContext.lineTo(-length * 0.5, -beam * 0.28);
+  targetContext.lineTo(-length * 0.5, beam * 0.28);
+  targetContext.lineTo(-length * 0.37, beam * 0.43);
+  targetContext.lineTo(length * 0.3, beam * 0.43);
+  targetContext.closePath();
+  targetContext.fillStyle = hullGradient;
+  targetContext.fill();
+  strokeInk(targetContext, "#4e321f", Math.max(1, beam * 0.045));
+
+  targetContext.beginPath();
+  targetContext.moveTo(length * 0.43, 0);
+  targetContext.lineTo(length * 0.25, -beam * 0.32);
+  targetContext.lineTo(-length * 0.34, -beam * 0.32);
+  targetContext.lineTo(-length * 0.42, -beam * 0.2);
+  targetContext.lineTo(-length * 0.42, beam * 0.2);
+  targetContext.lineTo(-length * 0.34, beam * 0.32);
+  targetContext.lineTo(length * 0.25, beam * 0.32);
+  targetContext.closePath();
+  targetContext.fillStyle = "#c39a66";
+  targetContext.fill();
+  strokeInk(targetContext, "rgba(77, 48, 28, 0.8)", Math.max(0.7, beam * 0.02));
+
+  for (let i = 0; i < 3; i += 1) {
+    const crateX = -length * 0.23 + i * length * 0.23;
+    const crateWidth = length * 0.19;
+    const crateHeight = beam * 0.48;
+    targetContext.fillStyle = i % 2 === 0 ? "#b17c46" : "#c18e54";
+    targetContext.fillRect(crateX - crateWidth / 2, -crateHeight / 2, crateWidth, crateHeight);
+    targetContext.beginPath();
+    targetContext.rect(crateX - crateWidth / 2, -crateHeight / 2, crateWidth, crateHeight);
+    strokeInk(targetContext, "#70472a", Math.max(0.7, beam * 0.018));
+    targetContext.beginPath();
+    targetContext.moveTo(crateX - crateWidth * 0.32, 0);
+    targetContext.lineTo(crateX + crateWidth * 0.32, 0);
+    strokeInk(targetContext, "rgba(86, 54, 30, 0.7)", Math.max(0.5, beam * 0.014));
+  }
+
+  targetContext.restore();
+
+  if (speed > 0.5) {
+    const vectorLength = Math.min(speed * 0.55, length * 1.15);
+    const vectorScale = vectorLength / speed;
+    const endX = x + vx * vectorScale;
+    const endY = y + vy * vectorScale;
+    drawProjectionLine(targetContext, x, y, endX, endY, {
+      color: "rgba(58, 95, 104, 0.82)",
+      width: 1.25,
+      dash: [5, 4],
+    });
+
+    const vectorAngle = Math.atan2(vy, vx);
+    const headSize = Math.max(5, beam * 0.16);
+    targetContext.beginPath();
+    targetContext.moveTo(endX, endY);
+    targetContext.lineTo(
+      endX - Math.cos(vectorAngle - 0.55) * headSize,
+      endY - Math.sin(vectorAngle - 0.55) * headSize
+    );
+    targetContext.lineTo(
+      endX - Math.cos(vectorAngle + 0.55) * headSize,
+      endY - Math.sin(vectorAngle + 0.55) * headSize
+    );
+    targetContext.closePath();
+    fillBrass(targetContext, "rgba(58, 95, 104, 0.9)");
+  }
+}
+
+function updateBarge(barge, deltaSeconds) {
+  const vx = barge.vx ?? 0;
+  const vy = barge.vy ?? 0;
+  const rotation = barge.rotation ?? 0;
+  const angularVelocity = barge.angularVelocity ?? 0;
+  const waterDrag = barge.waterDrag ?? 0.16;
+  const alignmentRate = barge.alignmentRate ?? 2.8;
+
+  if (
+    !Number.isFinite(barge.x)
+    || !Number.isFinite(barge.y)
+    || !Number.isFinite(vx)
+    || !Number.isFinite(vy)
+    || !Number.isFinite(rotation)
+    || !Number.isFinite(angularVelocity)
+    || !Number.isFinite(waterDrag)
+    || waterDrag < 0
+    || !Number.isFinite(alignmentRate)
+    || alignmentRate <= 0
+    || !Number.isFinite(deltaSeconds)
+    || deltaSeconds < 0
+  ) {
+    throw new TypeError("Barge kinematics, drag, alignment rate, and timestep must be valid finite values.");
+  }
+
+  const damping = Math.exp(-waterDrag * deltaSeconds);
+  barge.vx = vx * damping;
+  barge.vy = vy * damping;
+  barge.x += barge.vx * deltaSeconds;
+  barge.y += barge.vy * deltaSeconds;
+  barge.rotation = rotation;
+
+  const speed = Math.hypot(barge.vx, barge.vy);
+  if (speed > 0.1 && deltaSeconds > 0) {
+    const targetRotation = Math.atan2(barge.vy, barge.vx);
+    const angleDifference = ((targetRotation - rotation + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    const rotationChange = angleDifference * (1 - Math.exp(-alignmentRate * deltaSeconds));
+    barge.angularVelocity = rotationChange / deltaSeconds;
+    barge.rotation = rotation + rotationChange;
+  } else {
+    barge.angularVelocity = angularVelocity * Math.exp(-alignmentRate * deltaSeconds);
+  }
+}
+
 function drawBearingIndicator(targetContext, capstan) {
   const { x, y } = capstan;
   const radius = capstan.radius ?? 34;
@@ -997,8 +1158,10 @@ function resizeCanvas() {
   backgroundCanvas = createParchmentBackground(canvasWidth, canvasHeight, pixelRatio);
 }
 
-function update() {
-  // Keep the fixed-step simulation hook for game systems.
+function update(deltaSeconds) {
+  for (const barge of gameState.barges) {
+    updateBarge(barge, deltaSeconds);
+  }
 }
 
 function render() {
@@ -1014,6 +1177,10 @@ function render() {
       gameState.capstans[index],
       index === gameState.activecapstanindex
     );
+  }
+
+  for (const barge of gameState.barges) {
+    drawBarge(context, barge);
   }
 
   if (activeCapstan) {
