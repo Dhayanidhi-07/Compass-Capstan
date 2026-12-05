@@ -2,6 +2,17 @@ const canvas = document.getElementById("game-canvas");
 const context = canvas.getContext("2d");
 const stepSeconds = 1 / 60;
 const maxFrameSeconds = 0.25;
+const chartStyle = Object.freeze({
+  sepiaInk: "#5b3e22",
+  sepiaMuted: "rgba(91, 62, 34, 0.36)",
+  sepiaFine: "rgba(91, 62, 34, 0.13)",
+  brass: "#a77a3b",
+  brassWash: "rgba(167, 122, 59, 0.1)",
+  brassLightWash: "rgba(180, 139, 81, 0.07)",
+  projectionDash: Object.freeze([4, 8]),
+  serifFont: 'Georgia, "Times New Roman", serif',
+  monospaceFont: '"Courier New", monospace',
+});
 
 const gameState = {
   gamestate: "playing",
@@ -18,6 +29,82 @@ const gameState = {
 
 if (!context) {
   throw new Error("Unable to create a 2D canvas context.");
+}
+
+function strokeInk(targetContext, color = chartStyle.sepiaInk, width = 1) {
+  targetContext.save();
+  targetContext.strokeStyle = color;
+  targetContext.lineWidth = width;
+  targetContext.setLineDash([]);
+  targetContext.stroke();
+  targetContext.restore();
+}
+
+function fillBrass(targetContext, color = chartStyle.brass) {
+  targetContext.save();
+  targetContext.fillStyle = color;
+  targetContext.fill();
+  targetContext.restore();
+}
+
+function drawProjectionLine(targetContext, x1, y1, x2, y2, options = {}) {
+  const {
+    color = chartStyle.sepiaMuted,
+    width = 0.8,
+    dash = chartStyle.projectionDash,
+  } = options;
+
+  targetContext.save();
+  targetContext.beginPath();
+  targetContext.moveTo(x1, y1);
+  targetContext.lineTo(x2, y2);
+  targetContext.strokeStyle = color;
+  targetContext.lineWidth = width;
+  targetContext.setLineDash(dash);
+  targetContext.stroke();
+  targetContext.restore();
+}
+
+function drawCanvasText(targetContext, text, x, y, options = {}) {
+  const {
+    family,
+    size = 14,
+    weight = "normal",
+    color = chartStyle.sepiaInk,
+    align = "left",
+    baseline = "alphabetic",
+    maxWidth,
+  } = options;
+  const pixelRatio = canvasPixelRatio || 1;
+  const crispX = Math.round(x * pixelRatio) / pixelRatio;
+  const crispY = Math.round(y * pixelRatio) / pixelRatio;
+
+  targetContext.save();
+  targetContext.font = `${weight} ${size}px ${family}`;
+  targetContext.fillStyle = color;
+  targetContext.textAlign = align;
+  targetContext.textBaseline = baseline;
+
+  if (maxWidth === undefined) {
+    targetContext.fillText(String(text), crispX, crispY);
+  } else {
+    targetContext.fillText(String(text), crispX, crispY, maxWidth);
+  }
+  targetContext.restore();
+}
+
+function drawSerifText(targetContext, text, x, y, options = {}) {
+  drawCanvasText(targetContext, text, x, y, {
+    ...options,
+    family: chartStyle.serifFont,
+  });
+}
+
+function drawMonospaceText(targetContext, text, x, y, options = {}) {
+  drawCanvasText(targetContext, text, x, y, {
+    ...options,
+    family: chartStyle.monospaceFont,
+  });
 }
 
 let canvasWidth = 0;
@@ -73,7 +160,6 @@ function drawRhumbLines(backgroundContext, centerX, centerY, inset, width, heigh
   backgroundContext.beginPath();
   backgroundContext.rect(inset, inset, width - inset * 2, height - inset * 2);
   backgroundContext.clip();
-  backgroundContext.setLineDash([4, 8]);
 
   for (let i = 0; i < 16; i += 1) {
     const angle = (Math.PI * i) / 16;
@@ -84,20 +170,19 @@ function drawRhumbLines(backgroundContext, centerX, centerY, inset, width, heigh
       halfHeight / Math.abs(directionY)
     );
 
-    backgroundContext.beginPath();
-    backgroundContext.moveTo(
+    drawProjectionLine(
+      backgroundContext,
       centerX - directionX * distance,
-      centerY - directionY * distance
-    );
-    backgroundContext.lineTo(
+      centerY - directionY * distance,
       centerX + directionX * distance,
-      centerY + directionY * distance
+      centerY + directionY * distance,
+      {
+        color: i % 4 === 0
+          ? "rgba(101, 69, 39, 0.17)"
+          : "rgba(101, 69, 39, 0.09)",
+        width: i % 4 === 0 ? 0.9 : 0.65,
+      }
     );
-    backgroundContext.strokeStyle = i % 4 === 0
-      ? "rgba(101, 69, 39, 0.17)"
-      : "rgba(101, 69, 39, 0.09)";
-    backgroundContext.lineWidth = i % 4 === 0 ? 0.9 : 0.65;
-    backgroundContext.stroke();
   }
 
   backgroundContext.restore();
@@ -130,13 +215,11 @@ function drawCompassRose(backgroundContext, centerX, centerY, radius) {
     backgroundContext.lineTo(current.x, current.y);
     backgroundContext.lineTo(next.x, next.y);
     backgroundContext.closePath();
-    backgroundContext.fillStyle = i % 2 === 0
-      ? "rgba(105, 72, 39, 0.095)"
-      : "rgba(180, 139, 81, 0.07)";
-    backgroundContext.fill();
-    backgroundContext.strokeStyle = "rgba(91, 62, 34, 0.13)";
-    backgroundContext.lineWidth = 0.55;
-    backgroundContext.stroke();
+    fillBrass(
+      backgroundContext,
+      i % 2 === 0 ? chartStyle.brassWash : chartStyle.brassLightWash
+    );
+    strokeInk(backgroundContext, chartStyle.sepiaFine, 0.55);
   }
 
   backgroundContext.beginPath();
@@ -148,31 +231,29 @@ function drawCompassRose(backgroundContext, centerX, centerY, radius) {
     }
   });
   backgroundContext.closePath();
-  backgroundContext.strokeStyle = "rgba(88, 59, 32, 0.36)";
-  backgroundContext.lineWidth = 0.9;
-  backgroundContext.stroke();
+  strokeInk(backgroundContext, chartStyle.sepiaMuted, 0.9);
 
   backgroundContext.beginPath();
   backgroundContext.arc(0, 0, radius * 0.35, 0, Math.PI * 2);
   backgroundContext.arc(0, 0, radius * 0.15, 0, Math.PI * 2);
-  backgroundContext.strokeStyle = "rgba(88, 59, 32, 0.34)";
-  backgroundContext.lineWidth = 0.7;
-  backgroundContext.stroke();
+  strokeInk(backgroundContext, chartStyle.sepiaMuted, 0.7);
 
   const labelSize = radius < 55 ? 8 : 10;
-  backgroundContext.font = `bold ${labelSize}px Georgia, serif`;
-  backgroundContext.fillStyle = "rgba(83, 58, 34, 0.5)";
-  backgroundContext.textAlign = "center";
-  backgroundContext.textBaseline = "middle";
-  backgroundContext.fillText("N", 0, -radius - labelSize * 0.85);
-  backgroundContext.fillText("E", radius + labelSize * 0.85, 0);
-  backgroundContext.fillText("S", 0, radius + labelSize * 0.85);
-  backgroundContext.fillText("W", -radius - labelSize * 0.85, 0);
+  const labelOptions = {
+    size: labelSize,
+    weight: "bold",
+    color: "rgba(83, 58, 34, 0.5)",
+    align: "center",
+    baseline: "middle",
+  };
+  drawSerifText(backgroundContext, "N", 0, -radius - labelSize * 0.85, labelOptions);
+  drawSerifText(backgroundContext, "E", radius + labelSize * 0.85, 0, labelOptions);
+  drawSerifText(backgroundContext, "S", 0, radius + labelSize * 0.85, labelOptions);
+  drawSerifText(backgroundContext, "W", -radius - labelSize * 0.85, 0, labelOptions);
 
   backgroundContext.beginPath();
   backgroundContext.arc(0, 0, radius * 0.045, 0, Math.PI * 2);
-  backgroundContext.fillStyle = "rgba(83, 58, 34, 0.48)";
-  backgroundContext.fill();
+  fillBrass(backgroundContext, chartStyle.brass);
   backgroundContext.restore();
 }
 
@@ -229,11 +310,11 @@ function createParchmentBackground(width, height, pixelRatio) {
     backgroundContext.beginPath();
     backgroundContext.moveTo(x, inset);
     backgroundContext.lineTo(x, bottom);
-    backgroundContext.strokeStyle = major
-      ? "rgba(99, 73, 43, 0.22)"
-      : "rgba(99, 73, 43, 0.12)";
-    backgroundContext.lineWidth = major ? 1 : 0.65;
-    backgroundContext.stroke();
+    strokeInk(
+      backgroundContext,
+      major ? "rgba(99, 73, 43, 0.22)" : "rgba(99, 73, 43, 0.12)",
+      major ? 1 : 0.65
+    );
   }
 
   for (let i = 1; i < latitudeCount; i += 1) {
@@ -242,11 +323,11 @@ function createParchmentBackground(width, height, pixelRatio) {
     backgroundContext.beginPath();
     backgroundContext.moveTo(inset, y);
     backgroundContext.lineTo(right, y);
-    backgroundContext.strokeStyle = major
-      ? "rgba(99, 73, 43, 0.22)"
-      : "rgba(99, 73, 43, 0.12)";
-    backgroundContext.lineWidth = major ? 1 : 0.65;
-    backgroundContext.stroke();
+    strokeInk(
+      backgroundContext,
+      major ? "rgba(99, 73, 43, 0.22)" : "rgba(99, 73, 43, 0.12)",
+      major ? 1 : 0.65
+    );
   }
 
   drawRhumbLines(backgroundContext, centerX, centerY, inset, width, height);
@@ -257,9 +338,9 @@ function createParchmentBackground(width, height, pixelRatio) {
     Math.min(innerWidth, innerHeight) * 0.14
   );
 
-  backgroundContext.strokeStyle = "rgba(91, 62, 34, 0.42)";
-  backgroundContext.lineWidth = 1;
-  backgroundContext.strokeRect(inset, inset, innerWidth, innerHeight);
+  backgroundContext.beginPath();
+  backgroundContext.rect(inset, inset, innerWidth, innerHeight);
+  strokeInk(backgroundContext, "rgba(91, 62, 34, 0.42)", 1);
 
   for (let major = 0; major <= 1; major += 1) {
     backgroundContext.beginPath();
@@ -290,11 +371,11 @@ function createParchmentBackground(width, height, pixelRatio) {
       backgroundContext.lineTo(right - length, y);
     }
 
-    backgroundContext.strokeStyle = major
-      ? "rgba(91, 62, 34, 0.62)"
-      : "rgba(91, 62, 34, 0.38)";
-    backgroundContext.lineWidth = major ? 1.2 : 0.7;
-    backgroundContext.stroke();
+    strokeInk(
+      backgroundContext,
+      major ? "rgba(91, 62, 34, 0.62)" : "rgba(91, 62, 34, 0.38)",
+      major ? 1.2 : 0.7
+    );
   }
 
   return background;
