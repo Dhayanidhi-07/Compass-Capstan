@@ -2957,6 +2957,11 @@ function triggerStormLoss() {
   setGameOutcome("route-blocked");
 }
 
+function getStormPanelWidth() {
+  const desiredWidth = canvasWidth < 280 ? canvasWidth * 0.42 : 112;
+  return Math.min(112, Math.max(84, desiredWidth));
+}
+
 function drawStormTimer(targetContext) {
   if (!Number.isFinite(gameState.stormtimer) || gameState.stormtimer < 0) {
     throw new TypeError("stormtimer must be a non-negative finite number.");
@@ -2965,7 +2970,7 @@ function drawStormTimer(targetContext) {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   const timerText = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-  const panelWidth = Math.min(112, Math.max(84, canvasWidth - 24));
+  const panelWidth = getStormPanelWidth();
   const panelHeight = 38;
   const x = Math.max(12, canvasWidth - panelWidth - 16);
   const y = 16;
@@ -2979,18 +2984,218 @@ function drawStormTimer(targetContext) {
   targetContext.lineWidth = 1;
   targetContext.strokeRect(x, y, panelWidth, panelHeight);
   drawMonospaceText(targetContext, "STORM", x + 8, y + 11, {
-    size: 8,
+    size: panelWidth < 96 ? 6.5 : 8,
     weight: "bold",
     color: ink,
     baseline: "middle",
   });
   drawMonospaceText(targetContext, timerText, x + panelWidth - 8, y + 26, {
-    size: 15,
+    size: panelWidth < 96 ? 12 : 15,
     weight: "bold",
     color: ink,
     align: "right",
     baseline: "middle",
   });
+  targetContext.restore();
+}
+
+function drawLevelSelector(targetContext) {
+  if (
+    !Number.isInteger(gameState.currentlevel)
+    || gameState.currentlevel < 1
+    || gameState.currentlevel > maximumCampaignLevel
+  ) {
+    throw new RangeError("currentlevel must identify one of the available charts.");
+  }
+
+  const stormWidth = getStormPanelWidth();
+  const stormX = Math.max(12, canvasWidth - stormWidth - 16);
+  const x = 12;
+  const gap = 3;
+  const availableWidth = stormX - x - 12;
+  const tabWidth = Math.min(24, (availableWidth - gap * 4) / maximumCampaignLevel);
+  if (tabWidth < 10) {
+    return;
+  }
+
+  const y = 24;
+  const height = 22;
+  targetContext.save();
+  for (let index = 0; index < maximumCampaignLevel; index += 1) {
+    const tabX = x + index * (tabWidth + gap);
+    const level = index + 1;
+    const current = level === gameState.currentlevel;
+    const completed = level < gameState.currentlevel;
+    targetContext.fillStyle = current
+      ? "rgba(167, 122, 59, 0.24)"
+      : completed
+        ? "rgba(74, 105, 73, 0.13)"
+        : "rgba(239, 226, 198, 0.62)";
+    targetContext.fillRect(tabX, y, tabWidth, height);
+    targetContext.strokeStyle = current
+      ? chartStyle.brass
+      : completed
+        ? "rgba(74, 105, 73, 0.62)"
+        : chartStyle.sepiaMuted;
+    targetContext.lineWidth = current ? 1.3 : 0.75;
+    targetContext.strokeRect(tabX, y, tabWidth, height);
+    drawMonospaceText(targetContext, level, tabX + tabWidth / 2, y + height / 2, {
+      size: 7.5,
+      weight: current ? "bold" : "normal",
+      color: current
+        ? chartStyle.sepiaInk
+        : completed
+          ? "#4a6949"
+          : "rgba(91, 62, 34, 0.54)",
+      align: "center",
+      baseline: "middle",
+      maxWidth: Math.max(0, tabWidth - 2),
+    });
+  }
+  targetContext.restore();
+}
+
+function drawBottomTelemetry(targetContext) {
+  if (!Number.isFinite(gameState.ambienttemp)) {
+    throw new TypeError("ambienttemp must be a finite number.");
+  }
+
+  const panelX = 12;
+  const panelY = Math.max(8, canvasHeight - 40);
+  const panelWidth = Math.max(0, canvasWidth - 24);
+  const panelHeight = 32;
+  const innerX = panelX + 8;
+  const innerWidth = Math.max(0, panelWidth - 16);
+  const gap = 6;
+  const groupWidth = Math.max(0, (innerWidth - gap * 2) * 0.4);
+  const pawlWidth = Math.max(0, innerWidth - groupWidth * 2 - gap * 2);
+  const temperatureX = innerX;
+  const tensionX = temperatureX + groupWidth + gap;
+  const pawlX = tensionX + groupWidth + gap;
+  const labelY = panelY + 8;
+  const meterY = panelY + 19;
+  const meterHeight = 6;
+  const temperatureProgress = Math.max(
+    0,
+    Math.min(
+      1,
+      (gameState.ambienttemp - (ambientTemperatureMean - ambientTemperatureAmplitude))
+        / (ambientTemperatureAmplitude * 2)
+    )
+  );
+  const expanding = gameState.ambienttemp > ambientTemperatureMean;
+  const thermalLabel = expanding ? "EXPANSION" : "CONTRACTION";
+  const thermalColor = expanding ? "#aa673e" : "#547981";
+
+  const activeCapstan = getActiveCapstan();
+  const capstanIndex = activeCapstan ? gameState.activecapstanindex : 0;
+  const capstan = activeCapstan ?? gameState.capstans[0] ?? null;
+  let tension = 0;
+  let tensionRatio = 0;
+  let pawlEngaged = false;
+  let slipping = false;
+  if (capstan) {
+    tension = capstan.chainTension ?? 0;
+    const threshold = getPawlSlipThreshold(capstan);
+    const slipTimer = capstan.pawlSlipTimer ?? 0;
+    pawlEngaged = ensurePawlEngaged(capstan);
+    if (!Number.isFinite(tension) || tension < 0 || !Number.isFinite(slipTimer) || slipTimer < 0) {
+      throw new TypeError("Telemetry requires non-negative finite chain tension and slip timer values.");
+    }
+    tensionRatio = Math.max(0, Math.min(1, tension / threshold));
+    slipping = slipTimer > 0;
+  }
+
+  targetContext.save();
+  targetContext.fillStyle = "rgba(239, 226, 198, 0.78)";
+  targetContext.fillRect(panelX, panelY, panelWidth, panelHeight);
+  targetContext.strokeStyle = chartStyle.sepiaMuted;
+  targetContext.lineWidth = 0.8;
+  targetContext.strokeRect(panelX, panelY, panelWidth, panelHeight);
+
+  targetContext.font = 'bold 5.8px "Courier New", monospace';
+  targetContext.textBaseline = "middle";
+  targetContext.fillStyle = thermalColor;
+  targetContext.textAlign = "left";
+  targetContext.fillText(thermalLabel, temperatureX, labelY, Math.max(0, groupWidth - 22));
+  targetContext.textAlign = "right";
+  targetContext.fillStyle = chartStyle.sepiaInk;
+  targetContext.fillText(
+    `${gameState.ambienttemp.toFixed(1)}C`,
+    temperatureX + groupWidth,
+    labelY,
+    Math.min(22, groupWidth * 0.4)
+  );
+
+  const thermalGradient = targetContext.createLinearGradient(
+    temperatureX,
+    meterY,
+    temperatureX + groupWidth,
+    meterY
+  );
+  thermalGradient.addColorStop(0, "#547981");
+  thermalGradient.addColorStop(0.5, "#d0bd94");
+  thermalGradient.addColorStop(1, "#aa673e");
+  targetContext.fillStyle = thermalGradient;
+  targetContext.fillRect(temperatureX, meterY, groupWidth, meterHeight);
+  targetContext.strokeStyle = "rgba(70, 47, 28, 0.78)";
+  targetContext.strokeRect(temperatureX, meterY, groupWidth, meterHeight);
+  const temperatureMarkerX = temperatureX + temperatureProgress * groupWidth;
+  targetContext.beginPath();
+  targetContext.moveTo(temperatureMarkerX, meterY - 2);
+  targetContext.lineTo(temperatureMarkerX, meterY + meterHeight + 2);
+  targetContext.strokeStyle = chartStyle.sepiaInk;
+  targetContext.lineWidth = 1.3;
+  targetContext.stroke();
+
+  targetContext.font = 'bold 5.8px "Courier New", monospace';
+  targetContext.textAlign = "left";
+  targetContext.fillStyle = chartStyle.sepiaInk;
+  targetContext.fillText("TENSION", tensionX, labelY, Math.max(0, groupWidth - 22));
+  targetContext.textAlign = "right";
+  targetContext.fillText(
+    `${Math.round(tensionRatio * 100)}%`,
+    tensionX + groupWidth,
+    labelY,
+    Math.min(22, groupWidth * 0.4)
+  );
+  targetContext.fillStyle = "rgba(54, 41, 28, 0.34)";
+  targetContext.fillRect(tensionX, meterY, groupWidth, meterHeight);
+  targetContext.fillStyle = "rgba(176, 59, 43, 0.58)";
+  targetContext.fillRect(tensionX + groupWidth * 0.8, meterY, groupWidth * 0.2, meterHeight);
+  targetContext.fillStyle = slipping || tensionRatio >= 0.8 ? "#bd4634" : chartStyle.brass;
+  targetContext.fillRect(tensionX, meterY, groupWidth * tensionRatio, meterHeight);
+  targetContext.strokeStyle = "rgba(70, 47, 28, 0.78)";
+  targetContext.strokeRect(tensionX, meterY, groupWidth, meterHeight);
+
+  targetContext.fillStyle = slipping
+    ? "rgba(189, 70, 52, 0.16)"
+    : pawlEngaged
+      ? "rgba(74, 105, 73, 0.14)"
+      : "rgba(167, 122, 59, 0.13)";
+  targetContext.fillRect(pawlX, panelY + 4, pawlWidth, 24);
+  targetContext.strokeStyle = slipping
+    ? "#bd4634"
+    : pawlEngaged
+      ? "rgba(74, 105, 73, 0.7)"
+      : "rgba(167, 122, 59, 0.7)";
+  targetContext.strokeRect(pawlX, panelY + 4, pawlWidth, 24);
+  targetContext.font = 'bold 5.8px "Courier New", monospace';
+  targetContext.fillStyle = chartStyle.sepiaInk;
+  targetContext.textAlign = "center";
+  targetContext.fillText(
+    capstan ? `RIG ${capstanIndex + 1}` : "NO RIG",
+    pawlX + pawlWidth / 2,
+    panelY + 10,
+    Math.max(0, pawlWidth - 2)
+  );
+  targetContext.fillStyle = slipping ? "#a53b2d" : pawlEngaged ? "#4a6949" : "#9b6b32";
+  targetContext.fillText(
+    slipping ? "SLIP" : pawlEngaged ? "LOCKED" : "OPEN",
+    pawlX + pawlWidth / 2,
+    panelY + 21,
+    Math.max(0, pawlWidth - 2)
+  );
   targetContext.restore();
 }
 
@@ -3588,6 +3793,8 @@ function render() {
   }
 
   drawStormTimer(context);
+  drawLevelSelector(context);
+  drawBottomTelemetry(context);
   if (gameState.gamestate === "playing") {
     drawStarterTutorial(context);
     drawCrossCurrentTutorial(context);
