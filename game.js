@@ -5,6 +5,7 @@ const maxFrameSeconds = 0.25;
 const azimuthStepDegrees = 1;
 const stormDurationSeconds = 180;
 const stormWarningSeconds = 45;
+const maximumCampaignLevel = 5;
 const ambientTemperatureMean = 20;
 const ambientTemperatureAmplitude = 12;
 const ambientTemperatureCycleSeconds = 180;
@@ -1606,6 +1607,17 @@ function unwindCapstan(capstan) {
 
 function handleKeyDown(event) {
   if (gameState.gamestate !== "playing") {
+    if (event.repeat) {
+      return;
+    }
+    const outcomeKey = event.key.toLowerCase();
+    if (outcomeKey === "r") {
+      event.preventDefault();
+      restartLevel();
+    } else if (outcomeKey === "n" && gameState.gamestate === "chart-cleared") {
+      event.preventDefault();
+      advanceLevel();
+    }
     return;
   }
 
@@ -1825,6 +1837,7 @@ let previousTime = 0;
 let accumulator = 0;
 let currentStreamlineTime = 0;
 let stormJitterTime = 0;
+let levelSnapshot = null;
 
 function createGrainTile(pixelRatio) {
   const tileSize = 128;
@@ -2125,17 +2138,89 @@ function getStormMagneticDriftDegrees() {
   return oscillation * urgency * 0.85;
 }
 
+function releasePointerCrank() {
+  if (!pointerCrank) {
+    return;
+  }
+  const activePointerId = pointerCrank.pointerId;
+  pointerCrank = null;
+  canvas.style.cursor = "";
+  if (canvas.hasPointerCapture(activePointerId)) {
+    canvas.releasePointerCapture(activePointerId);
+  }
+}
+
+function setGameOutcome(outcome) {
+  gameState.gamestate = outcome;
+  releasePointerCrank();
+}
+
+function captureLevelSnapshot() {
+  if (levelSnapshot && levelSnapshot.currentlevel === gameState.currentlevel) {
+    return;
+  }
+  if (
+    gameState.capstans.length === 0
+    && gameState.barges.length === 0
+    && gameState.currentzones.length === 0
+  ) {
+    return;
+  }
+  levelSnapshot = {
+    currentlevel: gameState.currentlevel,
+    capstans: gameState.capstans.map((capstan) => ({ ...capstan })),
+    barges: gameState.barges.map((barge) => ({ ...barge })),
+    currentzones: gameState.currentzones.map((zone) => ({ ...zone })),
+  };
+}
+
+function restoreLevelSnapshot() {
+  captureLevelSnapshot();
+  if (!levelSnapshot || levelSnapshot.currentlevel !== gameState.currentlevel) {
+    return;
+  }
+  gameState.capstans = levelSnapshot.capstans.map((capstan) => ({ ...capstan }));
+  gameState.barges = levelSnapshot.barges.map((barge) => ({ ...barge }));
+  gameState.currentzones = levelSnapshot.currentzones.map((zone) => ({ ...zone }));
+  gameState.activecapstanindex = -1;
+}
+
+function beginCurrentLevel() {
+  gameState.gamestate = "playing";
+  gameState.stormtimer = stormDurationSeconds;
+  gameState.ambienttemp = ambientTemperatureMean;
+  gameState.ambienttemperaturephase = 0;
+  gameState.activecapstanindex = -1;
+  stormJitterTime = 0;
+  currentStreamlineTime = 0;
+  accumulator = 0;
+}
+
+function restartLevel() {
+  releasePointerCrank();
+  restoreLevelSnapshot();
+  beginCurrentLevel();
+  captureLevelSnapshot();
+}
+
+function advanceLevel() {
+  if (gameState.gamestate !== "chart-cleared") {
+    return;
+  }
+  restoreLevelSnapshot();
+  if (gameState.currentlevel >= maximumCampaignLevel) {
+    setGameOutcome("campaign-cleared");
+    return;
+  }
+  gameState.currentlevel += 1;
+  levelSnapshot = null;
+  beginCurrentLevel();
+  captureLevelSnapshot();
+}
+
 function triggerStormLoss() {
   gameState.stormtimer = 0;
-  gameState.gamestate = "route-blocked";
-  if (pointerCrank) {
-    const activePointerId = pointerCrank.pointerId;
-    pointerCrank = null;
-    canvas.style.cursor = "";
-    if (canvas.hasPointerCapture(activePointerId)) {
-      canvas.releasePointerCapture(activePointerId);
-    }
-  }
+  setGameOutcome("route-blocked");
 }
 
 function drawStormTimer(targetContext) {
@@ -2175,48 +2260,104 @@ function drawStormTimer(targetContext) {
   targetContext.restore();
 }
 
-function drawStormLossOverlay(targetContext) {
+function drawGameOutcomeOverlay(targetContext) {
+  const outcomes = {
+    "chart-cleared": {
+      title: "CHART CLEARED",
+      message: "ALL BARGES SAFELY MORED",
+      detail: "",
+      action: gameState.currentlevel < maximumCampaignLevel
+        ? "N  NEXT LEVEL     R  RESTART"
+        : "N  COMPLETE VOYAGE   R  RESTART",
+      accent: "#55704d",
+    },
+    "hull-breached": {
+      title: "HULL BREACHED",
+      message: "A BARGE HAS FOUNDERED",
+      detail: "",
+      action: "R  RESTART THIS LEVEL",
+      accent: "#8f3f2d",
+    },
+    "route-blocked": {
+      title: "STORM FRONT ARRIVED",
+      message: "THE ROUTE IS BLOCKED",
+      detail: "TIME  00:00",
+      action: "R  RESTART THIS LEVEL",
+      accent: "#8f3f2d",
+    },
+    "campaign-cleared": {
+      title: "ALL CHARTS CLEARED",
+      message: "THE VOYAGE IS COMPLETE",
+      detail: "",
+      action: "R  REPLAY LEVEL 05",
+      accent: "#55704d",
+    },
+  };
+  const outcome = outcomes[gameState.gamestate];
+  if (!outcome) {
+    return;
+  }
+
   targetContext.save();
   targetContext.fillStyle = "rgba(43, 34, 27, 0.64)";
   targetContext.fillRect(0, 0, canvasWidth, canvasHeight);
 
-  const panelWidth = Math.max(0, Math.min(360, canvasWidth - 32));
-  const panelHeight = 146;
+  const panelWidth = Math.max(0, Math.min(380, canvasWidth - 32));
+  const panelHeight = 176;
   const x = (canvasWidth - panelWidth) / 2;
   const y = (canvasHeight - panelHeight) / 2;
   targetContext.fillStyle = "rgba(239, 226, 198, 0.97)";
   targetContext.fillRect(x, y, panelWidth, panelHeight);
-  targetContext.strokeStyle = "#8f3f2d";
-  targetContext.lineWidth = 2;
+  targetContext.strokeStyle = outcome.accent;
+  targetContext.lineWidth = 2.2;
   targetContext.strokeRect(x, y, panelWidth, panelHeight);
-  drawSerifText(targetContext, "ROUTE BLOCKED", canvasWidth / 2, y + 38, {
+  targetContext.strokeStyle = "rgba(91, 62, 34, 0.42)";
+  targetContext.lineWidth = 0.8;
+  targetContext.strokeRect(x + 6, y + 6, Math.max(0, panelWidth - 12), panelHeight - 12);
+  drawMonospaceText(
+    targetContext,
+    `CHART ${String(gameState.currentlevel).padStart(2, "0")}`,
+    canvasWidth / 2,
+    y + 22,
+    {
+      size: 8,
+      weight: "bold",
+      color: chartStyle.sepiaMuted,
+      align: "center",
+      baseline: "middle",
+    }
+  );
+  drawSerifText(targetContext, outcome.title, canvasWidth / 2, y + 54, {
     size: 23,
     weight: "bold",
-    color: "#6d3428",
+    color: outcome.accent,
     align: "center",
     baseline: "middle",
     maxWidth: Math.max(0, panelWidth - 24),
   });
-  drawMonospaceText(targetContext, "STORMS HAVE CLOSED", canvasWidth / 2, y + 76, {
+  drawMonospaceText(targetContext, outcome.message, canvasWidth / 2, y + 94, {
     size: 10,
     weight: "bold",
     color: chartStyle.sepiaInk,
     align: "center",
     baseline: "middle",
   });
-  drawMonospaceText(targetContext, "THE PASSAGE", canvasWidth / 2, y + 93, {
+  if (outcome.detail) {
+    drawMonospaceText(targetContext, outcome.detail, canvasWidth / 2, y + 116, {
+      size: 10,
+      weight: "bold",
+      color: outcome.accent,
+      align: "center",
+      baseline: "middle",
+    });
+  }
+  drawMonospaceText(targetContext, outcome.action, canvasWidth / 2, y + 149, {
     size: 10,
     weight: "bold",
-    color: chartStyle.sepiaInk,
+    color: outcome.accent,
     align: "center",
     baseline: "middle",
-  });
-  drawMonospaceText(targetContext, "TIME  00:00", canvasWidth / 2, y + 122, {
-    size: 11,
-    weight: "bold",
-    color: "#9a4034",
-    align: "center",
-    baseline: "middle",
+    maxWidth: Math.max(0, panelWidth - 20),
   });
   targetContext.restore();
 }
@@ -2232,6 +2373,7 @@ function update(deltaSeconds) {
     throw new TypeError("stormtimer must be a finite number.");
   }
 
+  captureLevelSnapshot();
   gameState.stormtimer = Math.max(0, gameState.stormtimer - deltaSeconds);
   if (gameState.stormtimer === 0) {
     triggerStormLoss();
@@ -2255,6 +2397,17 @@ function update(deltaSeconds) {
     updateBarge(barge, deltaSeconds);
     resolveBargeShoalCollisions(barge);
     tryDockBarge(barge, index);
+  }
+
+  if (gameState.barges.some((barge) => getBargeHullState(barge).integrity <= 0)) {
+    setGameOutcome("hull-breached");
+    return;
+  }
+  if (
+    gameState.barges.length > 0
+    && gameState.barges.every((barge) => isBargeDocked(barge))
+  ) {
+    setGameOutcome("chart-cleared");
   }
 }
 
@@ -2291,8 +2444,8 @@ function render() {
   }
 
   drawStormTimer(context);
-  if (gameState.gamestate === "route-blocked") {
-    drawStormLossOverlay(context);
+  if (gameState.gamestate !== "playing") {
+    drawGameOutcomeOverlay(context);
   }
 }
 
