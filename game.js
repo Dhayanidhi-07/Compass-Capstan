@@ -5,7 +5,7 @@ const maxFrameSeconds = 0.25;
 const azimuthStepDegrees = 1;
 const stormDurationSeconds = 180;
 const stormWarningSeconds = 45;
-const maximumCampaignLevel = 5;
+const maximumCampaignLevel = 4;
 const ambientTemperatureMean = 20;
 const ambientTemperatureAmplitude = 12;
 const ambientTemperatureCycleSeconds = 180;
@@ -927,6 +927,7 @@ function drawMoorings(targetContext) {
 function getCurrentZoneState(zone) {
   const phase = zone.phase ?? defaultCurrentPhase;
   const frequency = zone.oscillationFrequency ?? 0;
+  const eddyStrength = zone.eddyStrength ?? 0;
   if (
     !Number.isFinite(zone.x)
     || !Number.isFinite(zone.y)
@@ -937,6 +938,7 @@ function getCurrentZoneState(zone) {
     || !Number.isFinite(frequency)
     || frequency < 0
     || !Number.isFinite(phase)
+    || !Number.isFinite(eddyStrength)
   ) {
     throw new TypeError(
       "Current zones require finite coordinates, velocity, phase, a positive radius, and non-negative oscillationFrequency."
@@ -949,9 +951,29 @@ function getCurrentZoneState(zone) {
     radius: zone.radius,
     frequency,
     phase,
+    eddyStrength,
     vx: zone.vx * oscillation,
     vy: zone.vy * oscillation,
   };
+}
+
+function getCurrentZoneVelocityAt(current, x, y) {
+  let vx = current.vx;
+  let vy = current.vy;
+  const offsetX = x - current.x;
+  const offsetY = y - current.y;
+  const distance = Math.hypot(offsetX, offsetY);
+
+  if (current.eddyStrength !== 0 && distance > 0 && distance < current.radius) {
+    const distanceRatio = distance / current.radius;
+    const eddySpeed = current.eddyStrength
+      * Math.sin(Math.PI * distanceRatio)
+      * (0.85 + 0.15 * Math.sin(current.phase));
+    vx -= (offsetY / distance) * eddySpeed;
+    vy += (offsetX / distance) * eddySpeed;
+  }
+
+  return { vx, vy };
 }
 
 function updateCurrentZones(deltaSeconds) {
@@ -981,9 +1003,10 @@ function getCurrentVelocityAt(x, y) {
 
     const edge = distanceRatio * distanceRatio * (3 - 2 * distanceRatio);
     const weight = 1 - edge;
+    const velocity = getCurrentZoneVelocityAt(current, x, y);
     totalWeight += weight;
-    weightedVx += current.vx * weight;
-    weightedVy += current.vy * weight;
+    weightedVx += velocity.vx * weight;
+    weightedVy += velocity.vy * weight;
   }
 
   if (totalWeight === 0) {
@@ -1033,7 +1056,11 @@ function drawCurrentStreamlines(targetContext) {
 
   for (const zone of gameState.currentzones) {
     const current = getCurrentZoneState(zone);
-    const speed = Math.hypot(current.vx, current.vy);
+    const hasEddy = Math.abs(current.eddyStrength) > 0.01;
+    const speed = Math.max(
+      Math.hypot(current.vx, current.vy),
+      hasEddy ? Math.abs(current.eddyStrength) * 0.5 : 0
+    );
     if (
       speed < 0.01
       || current.x + current.radius < 0
@@ -1049,16 +1076,19 @@ function drawCurrentStreamlines(targetContext) {
     const seedSpacing = Math.max(22, Math.min(42, current.radius / 4));
     const seedCount = Math.min(
       11,
-      Math.max(3, Math.floor((current.radius * 1.4) / seedSpacing) + 1)
+      Math.max(hasEddy ? 6 : 3, Math.floor((current.radius * 1.4) / seedSpacing) + 1)
     );
     const streamAlpha = Math.min(0.62, 0.24 + speed * 0.025);
     const dashSpeed = speed * 2;
     for (let index = 0; index < seedCount; index += 1) {
-      const offset = (
-        (index / (seedCount - 1)) * 1.4 - 0.7
-      ) * current.radius;
-      const startX = current.x + perpendicularX * offset;
-      const startY = current.y + perpendicularY * offset;
+      const offset = ((index / (seedCount - 1)) * 1.4 - 0.7) * current.radius;
+      const seedAngle = (index / seedCount) * Math.PI * 2;
+      const startX = hasEddy
+        ? current.x + Math.cos(seedAngle) * current.radius * 0.55
+        : current.x + perpendicularX * offset;
+      const startY = hasEddy
+        ? current.y + Math.sin(seedAngle) * current.radius * 0.55
+        : current.y + perpendicularY * offset;
       const backward = traceCurrentStreamline(startX, startY, -1, stepLength, maxSteps);
       const forward = traceCurrentStreamline(startX, startY, 1, stepLength, maxSteps);
       const points = backward.reverse().concat(forward.slice(1));
@@ -1100,16 +1130,11 @@ function drawCurrentZones(targetContext) {
 
     const spacing = Math.max(28, current.radius / 3);
     const extent = Math.floor(current.radius / spacing);
-    const speed = Math.hypot(current.vx, current.vy);
-    if (speed < 0.01) {
+    const hasEddy = Math.abs(current.eddyStrength) > 0.01;
+    if (Math.hypot(current.vx, current.vy) < 0.01 && !hasEddy) {
       continue;
     }
 
-    const directionX = current.vx / speed;
-    const directionY = current.vy / speed;
-    const arrowLength = Math.min(spacing * 0.62, 12 + speed * 0.35);
-    const headLength = Math.min(5, arrowLength * 0.32);
-    const angle = Math.atan2(directionY, directionX);
     for (let column = -extent; column <= extent; column += 1) {
       for (let row = -extent; row <= extent; row += 1) {
         const x = current.x + column * spacing;
@@ -1118,6 +1143,16 @@ function drawCurrentZones(targetContext) {
           continue;
         }
 
+        const velocity = getCurrentZoneVelocityAt(current, x, y);
+        const speed = Math.hypot(velocity.vx, velocity.vy);
+        if (speed < 0.01) {
+          continue;
+        }
+        const directionX = velocity.vx / speed;
+        const directionY = velocity.vy / speed;
+        const arrowLength = Math.min(spacing * 0.62, 12 + speed * 0.35);
+        const headLength = Math.min(5, arrowLength * 0.32);
+        const angle = Math.atan2(directionY, directionX);
         const endX = x + directionX * arrowLength;
         const endY = y + directionY * arrowLength;
         targetContext.save();
@@ -2379,6 +2414,134 @@ function initializeCrossCurrentStraitLevel() {
   levelSnapshot = null;
 }
 
+function initializeSplitReefChannelsLevel() {
+  if (gameState.currentlevel !== 3) {
+    return;
+  }
+
+  const capstanX = canvasWidth * 0.5;
+  const bargeX = canvasWidth * 0.86;
+  const northLaneY = canvasHeight * 0.42;
+  const southLaneY = canvasHeight * 0.68;
+  const bargeLength = Math.min(92, Math.max(58, canvasWidth * 0.28));
+  const bargeBeam = Math.min(34, Math.max(24, canvasWidth * 0.11));
+  const berthWidth = Math.min(128, Math.max(84, canvasWidth * 0.22));
+  const berthHeight = Math.min(58, Math.max(38, canvasHeight * 0.09));
+  const berthX = Math.max(8, canvasWidth * 0.04);
+  const currentRadius = Math.max(
+    70,
+    Math.min(canvasWidth * 0.26, canvasHeight * 0.24)
+  );
+  const laneDefinitions = [
+    { y: northLaneY, assignedBargeIndex: 0 },
+    { y: southLaneY, assignedBargeIndex: 1 },
+  ];
+
+  gameState.stormduration = 210;
+  gameState.ambienttemperaturecycle = 90;
+  gameState.capstans = laneDefinitions.map((lane) => ({
+    x: capstanX,
+    y: lane.y,
+    radius: 31,
+    rotation: 0,
+    toothCount: 16,
+    haulingAzimuth: 90,
+    pawlEngaged: true,
+    assignedBargeIndex: lane.assignedBargeIndex,
+    chainLength: bargeX - capstanX + 2,
+    chainTakeUpPerTooth: 5,
+    chainStiffness: 24,
+    maxHaulForce: 1200,
+  }));
+  gameState.barges = laneDefinitions.map((lane) => ({
+    x: bargeX,
+    y: lane.y,
+    vx: 0,
+    vy: 0,
+    rotation: 0,
+    length: bargeLength,
+    beam: bargeBeam,
+    collisionRadius: bargeBeam / 2,
+    mass: 900,
+    waterDrag: 0.24,
+    alignmentRate: 2.8,
+    hullIntegrity: 100,
+    maxHullIntegrity: 100,
+  }));
+  gameState.shoals = [
+    {
+      vertices: [
+        { x: canvasWidth * 0.04, y: canvasHeight * 0.25 },
+        { x: canvasWidth * 0.29, y: canvasHeight * 0.245 },
+        { x: canvasWidth * 0.57, y: canvasHeight * 0.27 },
+        { x: canvasWidth * 0.83, y: canvasHeight * 0.245 },
+        { x: canvasWidth * 0.96, y: canvasHeight * 0.285 },
+        { x: canvasWidth * 0.82, y: canvasHeight * 0.29 },
+        { x: canvasWidth * 0.53, y: canvasHeight * 0.28 },
+        { x: canvasWidth * 0.24, y: canvasHeight * 0.29 },
+        { x: canvasWidth * 0.03, y: canvasHeight * 0.285 },
+      ],
+    },
+    {
+      vertices: [
+        { x: canvasWidth * 0.02, y: canvasHeight * 0.51 },
+        { x: canvasWidth * 0.21, y: canvasHeight * 0.505 },
+        { x: canvasWidth * 0.44, y: canvasHeight * 0.515 },
+        { x: canvasWidth * 0.7, y: canvasHeight * 0.505 },
+        { x: canvasWidth * 0.98, y: canvasHeight * 0.52 },
+        { x: canvasWidth * 0.95, y: canvasHeight * 0.55 },
+        { x: canvasWidth * 0.73, y: canvasHeight * 0.545 },
+        { x: canvasWidth * 0.49, y: canvasHeight * 0.54 },
+        { x: canvasWidth * 0.24, y: canvasHeight * 0.55 },
+        { x: canvasWidth * 0.03, y: canvasHeight * 0.54 },
+      ],
+    },
+    {
+      vertices: [
+        { x: canvasWidth * 0.04, y: canvasHeight * 0.8 },
+        { x: canvasWidth * 0.23, y: canvasHeight * 0.78 },
+        { x: canvasWidth * 0.48, y: canvasHeight * 0.81 },
+        { x: canvasWidth * 0.74, y: canvasHeight * 0.78 },
+        { x: canvasWidth * 0.96, y: canvasHeight * 0.82 },
+        { x: canvasWidth * 0.92, y: canvasHeight * 0.88 },
+        { x: canvasWidth * 0.64, y: canvasHeight * 0.9 },
+        { x: canvasWidth * 0.32, y: canvasHeight * 0.87 },
+        { x: canvasWidth * 0.06, y: canvasHeight * 0.9 },
+      ],
+    },
+  ];
+  gameState.currentzones = [
+    {
+      x: canvasWidth * 0.76,
+      y: northLaneY,
+      radius: currentRadius,
+      vx: 1.5,
+      vy: 10,
+      oscillationFrequency: 0.045,
+      phase: Math.PI / 2,
+    },
+    {
+      x: canvasWidth * 0.76,
+      y: southLaneY,
+      radius: currentRadius,
+      vx: -1.5,
+      vy: -10,
+      oscillationFrequency: 0.045,
+      phase: Math.PI / 2,
+    },
+  ];
+  gameState.moorings = laneDefinitions.map((lane) => ({
+    x: berthX,
+    y: lane.y - berthHeight / 2,
+    width: berthWidth,
+    height: berthHeight,
+    maxDockingSpeed: 7,
+    assignedBargeIndex: lane.assignedBargeIndex,
+  }));
+  gameState.activecapstanindex = 0;
+  levelSnapshot = null;
+}
+
 function getStormMagneticDriftDegrees() {
   const remaining = Math.max(0, gameState.stormtimer);
   const urgency = Math.max(0, Math.min(1, (stormWarningSeconds - remaining) / stormWarningSeconds));
@@ -2466,6 +2629,7 @@ function advanceLevel() {
   gameState.currentlevel += 1;
   levelSnapshot = null;
   initializeCrossCurrentStraitLevel();
+  initializeSplitReefChannelsLevel();
   beginCurrentLevel();
   captureLevelSnapshot();
 }
@@ -2698,6 +2862,80 @@ function drawCrossCurrentTutorial(targetContext) {
   targetContext.restore();
 }
 
+function drawSplitReefTutorial(targetContext) {
+  if (
+    gameState.currentlevel !== 3
+    || gameState.gamestate !== "playing"
+    || gameState.capstans.length < 2
+    || gameState.currentzones.length < 2
+    || gameState.moorings.length < 2
+  ) {
+    return;
+  }
+
+  const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
+  const timerX = Math.max(12, canvasWidth - timerWidth - 16);
+  const narrowChart = canvasWidth < 420;
+  const panelX = 16;
+  const panelY = narrowChart ? 60 : 16;
+  const panelWidth = narrowChart
+    ? Math.max(0, canvasWidth - 32)
+    : Math.max(0, Math.min(168, timerX - 24));
+  if (panelWidth < 64) {
+    return;
+  }
+
+  targetContext.save();
+  targetContext.fillStyle = "rgba(239, 226, 198, 0.9)";
+  targetContext.fillRect(panelX, panelY, panelWidth, 66);
+  targetContext.strokeStyle = chartStyle.sepiaMuted;
+  targetContext.lineWidth = 0.8;
+  targetContext.strokeRect(panelX, panelY, panelWidth, 66);
+  [
+    "CHART 03 / SPLIT REEFS",
+    "1/2 OR TAB: SELECT RIG",
+    "W/S AIM; D WIND; SPACE PAWL",
+    "OPPOSING SETS / CRAB UPSTREAM",
+  ].forEach((line, index) => {
+    drawMonospaceText(targetContext, line, panelX + 6, panelY + 10 + index * 14, {
+      size: index === 0 ? 7 : 7.2,
+      weight: index === 0 ? "bold" : "normal",
+      color: index === 0 ? chartStyle.sepiaInk : "#315c66",
+      baseline: "middle",
+      maxWidth: Math.max(0, panelWidth - 12),
+    });
+  });
+  targetContext.restore();
+
+  const northSet = getCurrentZoneState(gameState.currentzones[0]).vy;
+  const southSet = getCurrentZoneState(gameState.currentzones[1]).vy;
+  const describeSet = (velocity) => (
+    velocity > 0.15 ? "SOUTH" : velocity < -0.15 ? "NORTH" : "EASING"
+  );
+  const labelOptions = {
+    size: 6.5,
+    weight: "bold",
+    color: "#315c66",
+    align: "center",
+    baseline: "middle",
+    maxWidth: canvasWidth * 0.56,
+  };
+  drawMonospaceText(
+    targetContext,
+    `NORTH SET: ${describeSet(northSet)}`,
+    canvasWidth * 0.75,
+    gameState.barges[0].y + (gameState.barges[0].beam ?? 24) / 2 + 9,
+    labelOptions
+  );
+  drawMonospaceText(
+    targetContext,
+    `SOUTH SET: ${describeSet(southSet)}`,
+    canvasWidth * 0.75,
+    gameState.barges[1].y - (gameState.barges[1].beam ?? 24) / 2 - 9,
+    labelOptions
+  );
+}
+
 function drawGameOutcomeOverlay(targetContext) {
   const outcomes = {
     "chart-cleared": {
@@ -2888,6 +3126,7 @@ function render() {
   if (gameState.gamestate === "playing") {
     drawStarterTutorial(context);
     drawCrossCurrentTutorial(context);
+    drawSplitReefTutorial(context);
   }
   if (gameState.gamestate !== "playing") {
     drawGameOutcomeOverlay(context);
