@@ -15,6 +15,9 @@ const chainThermalExpansionCoefficient = 0.004;
 const expandedChainTakeUpMultiplier = 1.5;
 const currentResponseRate = 0.8;
 const defaultCurrentPhase = Math.PI / 2;
+const crankInputBufferCapacity = 12;
+const crankInputIntervalSeconds = 1 / 30;
+const maximumParticleCount = 320;
 const chartStyle = Object.freeze({
   sepiaInk: "#5b3e22",
   sepiaMuted: "rgba(91, 62, 34, 0.36)",
@@ -41,12 +44,15 @@ const gameState = {
   shoals: [],
   currentzones: [],
   moorings: [],
+  particles: [],
 };
 
 let soundAudioContext = null;
 let soundNoiseBuffer = null;
 let soundUnavailableWarningShown = false;
 const capstanSoundStates = new WeakMap();
+const pendingCrankInputs = [];
+let crankInputCooldown = 0;
 
 if (!context) {
   throw new Error("Unable to create a 2D canvas context.");
@@ -585,10 +591,10 @@ function drawBarge(targetContext, barge) {
     for (let i = 0; i < 3; i += 1) {
       const spread = beam * (0.25 + i * 0.17);
       targetContext.beginPath();
-      targetContext.moveTo(length * 0.38, 0);
-      targetContext.quadraticCurveTo(length * (0.62 + i * 0.08), -spread * 0.45, length * (0.8 + i * 0.08), -spread);
-      targetContext.moveTo(length * 0.38, 0);
-      targetContext.quadraticCurveTo(length * (0.62 + i * 0.08), spread * 0.45, length * (0.8 + i * 0.08), spread);
+      targetContext.moveTo(-length * 0.38, 0);
+      targetContext.quadraticCurveTo(-length * (0.62 + i * 0.08), -spread * 0.45, -length * (0.8 + i * 0.08), -spread);
+      targetContext.moveTo(-length * 0.38, 0);
+      targetContext.quadraticCurveTo(-length * (0.62 + i * 0.08), spread * 0.45, -length * (0.8 + i * 0.08), spread);
       targetContext.stroke();
     }
   }
@@ -681,6 +687,126 @@ function drawBarge(targetContext, barge) {
   targetContext.fillRect(hullGaugeX + 1, hullGaugeY + 1, (hullGaugeWidth - 2) * hullRatio, 2);
 }
 
+function addParticle(particle) {
+  if (gameState.particles.length < maximumParticleCount) {
+    gameState.particles.push(particle);
+  }
+}
+
+function emitBargeWakeParticles(barge, deltaSeconds) {
+  const speed = Math.hypot(barge.vx ?? 0, barge.vy ?? 0);
+  if (speed < 1.5) {
+    barge.wakeEmissionAccumulator = 0;
+    return;
+  }
+
+  const accumulator = barge.wakeEmissionAccumulator ?? 0;
+  if (!Number.isFinite(accumulator) || accumulator < 0) {
+    throw new TypeError("Barge wakeEmissionAccumulator must be a non-negative finite number.");
+  }
+  const emissionRate = Math.min(18, speed * 1.15);
+  let accumulatedEmission = accumulator + emissionRate * deltaSeconds;
+  const heading = barge.rotation ?? 0;
+  const forwardX = Math.cos(heading);
+  const forwardY = Math.sin(heading);
+  const length = barge.length ?? 108;
+  const beam = barge.beam ?? 42;
+  while (accumulatedEmission >= 1) {
+    accumulatedEmission -= 1;
+    const lateralOffset = (Math.random() - 0.5) * beam * 0.7;
+    const life = 0.65 + Math.random() * 0.55;
+    addParticle({
+      type: "foam",
+      x: barge.x - forwardX * length * 0.42 - forwardY * lateralOffset,
+      y: barge.y - forwardY * length * 0.42 + forwardX * lateralOffset,
+      vx: -(barge.vx ?? 0) * 0.16 + (Math.random() - 0.5) * 5,
+      vy: -(barge.vy ?? 0) * 0.16 + (Math.random() - 0.5) * 5,
+      life,
+      maxLife: life,
+      size: 1.5 + Math.random() * 2.5,
+    });
+  }
+  barge.wakeEmissionAccumulator = accumulatedEmission;
+}
+
+function spawnPawlSlipSparks(capstan) {
+  const radius = capstan.radius ?? 34;
+  const originX = capstan.x + Math.cos(-Math.PI / 4) * radius * 0.9;
+  const originY = capstan.y + Math.sin(-Math.PI / 4) * radius * 0.9;
+  for (let index = 0; index < 12; index += 1) {
+    const angle = -Math.PI / 4 + (Math.random() - 0.5) * 1.8;
+    const speed = 65 + Math.random() * 100;
+    const life = 0.45 + Math.random() * 0.3;
+    addParticle({
+      type: "spark",
+      x: originX,
+      y: originY,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life,
+      maxLife: life,
+      size: 1.8 + Math.random() * 1.8,
+      color: index % 3 === 0 ? "#fff2b0" : "#f08c35",
+    });
+  }
+}
+
+function updateParticleEffects(deltaSeconds) {
+  for (let index = gameState.particles.length - 1; index >= 0; index -= 1) {
+    const particle = gameState.particles[index];
+    particle.life -= deltaSeconds;
+    if (particle.life <= 0) {
+      gameState.particles.splice(index, 1);
+      continue;
+    }
+
+    if (particle.type === "spark") {
+      particle.vy += 105 * deltaSeconds;
+      particle.vx *= Math.exp(-0.45 * deltaSeconds);
+      particle.vy *= Math.exp(-0.12 * deltaSeconds);
+    } else {
+      particle.vx *= Math.exp(-1.4 * deltaSeconds);
+      particle.vy *= Math.exp(-1.4 * deltaSeconds);
+      particle.size += 2.2 * deltaSeconds;
+    }
+    particle.x += particle.vx * deltaSeconds;
+    particle.y += particle.vy * deltaSeconds;
+  }
+}
+
+function drawParticleEffects(targetContext) {
+  targetContext.save();
+  for (const particle of gameState.particles) {
+    const alpha = Math.max(0, Math.min(1, particle.life / particle.maxLife));
+    if (particle.type === "spark") {
+      targetContext.beginPath();
+      targetContext.moveTo(particle.x, particle.y);
+      targetContext.lineTo(
+        particle.x - particle.vx * 0.06,
+        particle.y - particle.vy * 0.06
+      );
+      targetContext.strokeStyle = particle.color;
+      targetContext.globalAlpha = alpha;
+      targetContext.lineWidth = Math.max(1.1, particle.size * alpha);
+      targetContext.lineCap = "round";
+      targetContext.shadowColor = particle.color;
+      targetContext.shadowBlur = 3;
+      targetContext.stroke();
+    } else {
+      targetContext.beginPath();
+      targetContext.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+      targetContext.fillStyle = "rgba(193, 225, 215, 0.42)";
+      targetContext.strokeStyle = "rgba(232, 247, 234, 0.86)";
+      targetContext.globalAlpha = alpha;
+      targetContext.lineWidth = 0.8;
+      targetContext.shadowBlur = 0;
+      targetContext.fill();
+      targetContext.stroke();
+    }
+  }
+  targetContext.restore();
+}
+
 function getBargeHullState(barge) {
   const maximum = barge.maxHullIntegrity ?? 100;
   const integrity = barge.hullIntegrity ?? maximum;
@@ -713,11 +839,12 @@ function updateBarge(barge, deltaSeconds) {
   const waterDrag = barge.waterDrag ?? 0.16;
   const alignmentRate = barge.alignmentRate ?? 2.8;
   const mass = barge.mass ?? 1000;
+  const bargeCurrentResponseRate = barge.currentResponseRate ?? currentResponseRate;
   const appliedForceX = barge.forceX ?? 0;
   const appliedForceY = barge.forceY ?? 0;
   const currentVelocity = getCurrentVelocityAt(barge.x, barge.y);
-  const forceX = appliedForceX + (currentVelocity.vx - vx) * mass * currentResponseRate;
-  const forceY = appliedForceY + (currentVelocity.vy - vy) * mass * currentResponseRate;
+  const forceX = appliedForceX + (currentVelocity.vx - vx) * mass * bargeCurrentResponseRate;
+  const forceY = appliedForceY + (currentVelocity.vy - vy) * mass * bargeCurrentResponseRate;
 
   if (
     !Number.isFinite(barge.x)
@@ -732,6 +859,8 @@ function updateBarge(barge, deltaSeconds) {
     || alignmentRate <= 0
     || !Number.isFinite(mass)
     || mass <= 0
+    || !Number.isFinite(bargeCurrentResponseRate)
+    || bargeCurrentResponseRate <= 0
     || !Number.isFinite(forceX)
     || !Number.isFinite(forceY)
     || !Number.isFinite(deltaSeconds)
@@ -1853,6 +1982,7 @@ function triggerPawlSlip(capstan) {
   capstan.pawlSlipTimer = 0.65;
   setChainMotion(capstan, -1);
   capstan.chainMotion = Math.max(capstan.chainMotion, 8);
+  spawnPawlSlipSparks(capstan);
 }
 
 function crankCapstan(capstan) {
@@ -1879,6 +2009,55 @@ function crankCapstan(capstan) {
   adjustChainLength(capstan, -1);
   playRatchetClick();
   return true;
+}
+
+function queueCrankInput(capstanIndex) {
+  if (
+    !Number.isInteger(capstanIndex)
+    || capstanIndex < 0
+    || capstanIndex >= gameState.capstans.length
+  ) {
+    throw new RangeError("Buffered crank input must target an existing capstan.");
+  }
+  if (pendingCrankInputs.length >= crankInputBufferCapacity) {
+    return false;
+  }
+  pendingCrankInputs.push(capstanIndex);
+  return true;
+}
+
+function discardBufferedCranks(capstanIndex) {
+  for (let index = pendingCrankInputs.length - 1; index >= 0; index -= 1) {
+    if (pendingCrankInputs[index] === capstanIndex) {
+      pendingCrankInputs.splice(index, 1);
+    }
+  }
+}
+
+function processCrankInputBuffer(deltaSeconds) {
+  if (pendingCrankInputs.length === 0) {
+    crankInputCooldown = 0;
+    return;
+  }
+  crankInputCooldown = Math.max(0, crankInputCooldown - deltaSeconds);
+  if (crankInputCooldown > 0) {
+    return;
+  }
+
+  const capstanIndex = pendingCrankInputs.shift();
+  const capstan = gameState.capstans[capstanIndex];
+  if (!capstan) {
+    return;
+  }
+  if ((capstan.pawlSlipTimer ?? 0) > 0) {
+    discardBufferedCranks(capstanIndex);
+  } else {
+    crankCapstan(capstan);
+    if ((capstan.pawlSlipTimer ?? 0) > 0) {
+      discardBufferedCranks(capstanIndex);
+    }
+  }
+  crankInputCooldown = crankInputIntervalSeconds;
 }
 
 function unwindCapstan(capstan) {
@@ -1948,7 +2127,7 @@ function handleKeyDown(event) {
 
   unlockSoundAudio();
   event.preventDefault();
-  if ((crank || togglePawl) && event.repeat) {
+  if (togglePawl && event.repeat) {
     return;
   }
 
@@ -1980,7 +2159,7 @@ function handleKeyDown(event) {
     return;
   }
 
-  crankCapstan(capstan);
+  queueCrankInput(gameState.activecapstanindex);
 }
 
 function findCapstanAt(x, y) {
@@ -2450,7 +2629,7 @@ function initializeCalmSoundingsLevel() {
     { x: canvasWidth * 0.60, y: canvasHeight * 0.32 },
   ];
 
-  gameState.stormduration = 300;
+  gameState.stormduration = 240;
   gameState.stormtimer = gameState.stormduration;
   gameState.ambienttemperaturecycle = 480;
   gameState.capstans = [{
@@ -2523,7 +2702,7 @@ function initializeCrossCurrentStraitLevel() {
   const chainDistance = Math.hypot(bargeX - capstanX, bargeY - capstanY);
   const currentRadius = Math.hypot(canvasWidth * 0.3, canvasHeight * 0.16);
 
-  gameState.stormduration = 300;
+  gameState.stormduration = 210;
   gameState.ambienttemperaturecycle = 90;
   gameState.capstans = [{
     x: capstanX,
@@ -2615,7 +2794,7 @@ function initializeSplitReefChannelsLevel() {
     return;
   }
 
-  const capstanX = canvasWidth * 0.5;
+  const capstanX = Math.max(39, canvasWidth * 0.12);
   const bargeX = canvasWidth * 0.86;
   const northLaneY = canvasHeight * 0.42;
   const southLaneY = canvasHeight * 0.68;
@@ -2633,7 +2812,7 @@ function initializeSplitReefChannelsLevel() {
     { y: southLaneY, assignedBargeIndex: 1 },
   ];
 
-  gameState.stormduration = 210;
+  gameState.stormduration = 180;
   gameState.ambienttemperaturecycle = 90;
   gameState.capstans = laneDefinitions.map((lane) => ({
     x: capstanX,
@@ -2743,7 +2922,7 @@ function initializeTidalEddyRelayLevel() {
     return;
   }
 
-  const capstanX = canvasWidth * 0.48;
+  const capstanX = Math.max(39, canvasWidth * 0.12);
   const bargeX = canvasWidth * 0.86;
   const northLaneY = canvasHeight * 0.39;
   const southLaneY = canvasHeight * 0.68;
@@ -2765,7 +2944,7 @@ function initializeTidalEddyRelayLevel() {
     { y: southLaneY, assignedBargeIndex: 1 },
   ];
 
-  gameState.stormduration = 210;
+  gameState.stormduration = 195;
   gameState.ambienttemperaturecycle = 72;
   gameState.capstans = laneDefinitions.map((lane) => ({
     x: capstanX,
@@ -2779,7 +2958,7 @@ function initializeTidalEddyRelayLevel() {
     chainLength: bargeX - capstanX + 2,
     chainTakeUpPerTooth: 5,
     chainStiffness: 26,
-    maxHaulForce: 1250,
+    maxHaulForce: 2000,
   }));
   gameState.barges = laneDefinitions.map((lane) => ({
     x: bargeX,
@@ -2792,6 +2971,7 @@ function initializeTidalEddyRelayLevel() {
     collisionRadius: bargeBeam / 2,
     mass: 950,
     waterDrag: 0.22,
+    currentResponseRate: 0.35,
     alignmentRate: 2.8,
     hullIntegrity: 100,
     maxHullIntegrity: 100,
@@ -2884,7 +3064,7 @@ function initializeMagneticMaelstromLevel() {
     return;
   }
 
-  const capstanX = canvasWidth * 0.48;
+  const capstanX = Math.max(39, canvasWidth * 0.12);
   const bargeX = canvasWidth * 0.84;
   const northLaneY = canvasHeight * 0.39;
   const southLaneY = canvasHeight * 0.68;
@@ -2920,7 +3100,7 @@ function initializeMagneticMaelstromLevel() {
     chainLength: bargeX - capstanX + 3,
     chainTakeUpPerTooth: 5,
     chainStiffness: 28,
-    maxHaulForce: 1350,
+    maxHaulForce: 2200,
   }));
   gameState.barges = laneDefinitions.map((lane) => ({
     x: bargeX,
@@ -2933,6 +3113,7 @@ function initializeMagneticMaelstromLevel() {
     collisionRadius: bargeBeam / 2,
     mass: 1000,
     waterDrag: 0.18,
+    currentResponseRate: 0.25,
     alignmentRate: 3,
     hullIntegrity: 100,
     maxHullIntegrity: 100,
@@ -3107,6 +3288,9 @@ function beginCurrentLevel() {
   stormJitterTime = 0;
   currentStreamlineTime = 0;
   accumulator = 0;
+  gameState.particles.length = 0;
+  pendingCrankInputs.length = 0;
+  crankInputCooldown = 0;
 }
 
 function restartLevel() {
@@ -3892,11 +4076,12 @@ function drawGameOutcomeOverlay(targetContext) {
 }
 
 function update(deltaSeconds) {
-  if (gameState.gamestate !== "playing") {
-    return;
-  }
   if (!Number.isFinite(deltaSeconds) || deltaSeconds < 0) {
     throw new TypeError("Game timestep must be a non-negative finite number.");
+  }
+  updateParticleEffects(deltaSeconds);
+  if (gameState.gamestate !== "playing") {
+    return;
   }
   if (!Number.isFinite(gameState.stormtimer)) {
     throw new TypeError("stormtimer must be a finite number.");
@@ -3920,6 +4105,7 @@ function update(deltaSeconds) {
   gameState.ambienttemp = ambientTemperatureMean
     + ambientTemperatureAmplitude * Math.sin(gameState.ambienttemperaturephase);
 
+  processCrankInputBuffer(deltaSeconds);
   updateCurrentZones(deltaSeconds);
   for (const capstan of gameState.capstans) {
     updateCapstanHaul(capstan, deltaSeconds);
@@ -3927,6 +4113,7 @@ function update(deltaSeconds) {
   for (let index = 0; index < gameState.barges.length; index += 1) {
     const barge = gameState.barges[index];
     updateBarge(barge, deltaSeconds);
+    emitBargeWakeParticles(barge, deltaSeconds);
     resolveBargeShoalCollisions(barge);
     tryDockBarge(barge, index);
   }
@@ -3970,6 +4157,8 @@ function render() {
   for (const barge of gameState.barges) {
     drawBarge(context, barge);
   }
+
+  drawParticleEffects(context);
 
   if (activeCapstan) {
     drawBearingIndicator(context, activeCapstan);
