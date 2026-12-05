@@ -8,6 +8,8 @@ const ambientTemperatureAmplitude = 12;
 const ambientTemperatureCycleSeconds = 180;
 const chainThermalExpansionCoefficient = 0.004;
 const expandedChainTakeUpMultiplier = 1.5;
+const currentResponseRate = 0.8;
+const defaultCurrentPhase = Math.PI / 2;
 const chartStyle = Object.freeze({
   sepiaInk: "#5b3e22",
   sepiaMuted: "rgba(91, 62, 34, 0.36)",
@@ -496,8 +498,11 @@ function updateBarge(barge, deltaSeconds) {
   const waterDrag = barge.waterDrag ?? 0.16;
   const alignmentRate = barge.alignmentRate ?? 2.8;
   const mass = barge.mass ?? 1000;
-  const forceX = barge.forceX ?? 0;
-  const forceY = barge.forceY ?? 0;
+  const appliedForceX = barge.forceX ?? 0;
+  const appliedForceY = barge.forceY ?? 0;
+  const currentVelocity = getCurrentVelocityAt(barge.x, barge.y);
+  const forceX = appliedForceX + (currentVelocity.vx - vx) * mass * currentResponseRate;
+  const forceY = appliedForceY + (currentVelocity.vy - vy) * mass * currentResponseRate;
 
   if (
     !Number.isFinite(barge.x)
@@ -538,6 +543,140 @@ function updateBarge(barge, deltaSeconds) {
     barge.rotation = rotation + rotationChange;
   } else {
     barge.angularVelocity = angularVelocity * Math.exp(-alignmentRate * deltaSeconds);
+  }
+}
+
+function getCurrentZoneState(zone) {
+  const phase = zone.phase ?? defaultCurrentPhase;
+  const frequency = zone.oscillationFrequency ?? 0;
+  if (
+    !Number.isFinite(zone.x)
+    || !Number.isFinite(zone.y)
+    || !Number.isFinite(zone.radius)
+    || zone.radius <= 0
+    || !Number.isFinite(zone.vx)
+    || !Number.isFinite(zone.vy)
+    || !Number.isFinite(frequency)
+    || frequency < 0
+    || !Number.isFinite(phase)
+  ) {
+    throw new TypeError(
+      "Current zones require finite coordinates, velocity, phase, a positive radius, and non-negative oscillationFrequency."
+    );
+  }
+  const oscillation = Math.sin(phase);
+  return {
+    x: zone.x,
+    y: zone.y,
+    radius: zone.radius,
+    frequency,
+    phase,
+    vx: zone.vx * oscillation,
+    vy: zone.vy * oscillation,
+  };
+}
+
+function updateCurrentZones(deltaSeconds) {
+  for (const zone of gameState.currentzones) {
+    const current = getCurrentZoneState(zone);
+    zone.phase = (
+      (current.phase + Math.PI * 2 * current.frequency * deltaSeconds) % (Math.PI * 2)
+      + Math.PI * 2
+    ) % (Math.PI * 2);
+  }
+}
+
+function getCurrentVelocityAt(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new TypeError("Current field sampling requires finite coordinates.");
+  }
+
+  let totalWeight = 0;
+  let weightedVx = 0;
+  let weightedVy = 0;
+  for (const zone of gameState.currentzones) {
+    const current = getCurrentZoneState(zone);
+    const distanceRatio = Math.hypot(x - current.x, y - current.y) / current.radius;
+    if (distanceRatio >= 1) {
+      continue;
+    }
+
+    const edge = distanceRatio * distanceRatio * (3 - 2 * distanceRatio);
+    const weight = 1 - edge;
+    totalWeight += weight;
+    weightedVx += current.vx * weight;
+    weightedVy += current.vy * weight;
+  }
+
+  if (totalWeight === 0) {
+    return { vx: 0, vy: 0 };
+  }
+  const blendScale = 1 / Math.max(1, totalWeight);
+  return {
+    vx: weightedVx * blendScale,
+    vy: weightedVy * blendScale,
+  };
+}
+
+function drawCurrentZones(targetContext) {
+  for (const zone of gameState.currentzones) {
+    const current = getCurrentZoneState(zone);
+    targetContext.save();
+    targetContext.beginPath();
+    targetContext.arc(current.x, current.y, current.radius, 0, Math.PI * 2);
+    targetContext.fillStyle = "rgba(62, 111, 121, 0.045)";
+    targetContext.fill();
+    targetContext.strokeStyle = "rgba(49, 92, 102, 0.34)";
+    targetContext.lineWidth = 1;
+    targetContext.setLineDash([3, 7]);
+    targetContext.stroke();
+    targetContext.restore();
+
+    const spacing = Math.max(28, current.radius / 3);
+    const extent = Math.floor(current.radius / spacing);
+    const speed = Math.hypot(current.vx, current.vy);
+    if (speed < 0.01) {
+      continue;
+    }
+
+    const directionX = current.vx / speed;
+    const directionY = current.vy / speed;
+    const arrowLength = Math.min(spacing * 0.62, 12 + speed * 0.35);
+    const headLength = Math.min(5, arrowLength * 0.32);
+    const angle = Math.atan2(directionY, directionX);
+    for (let column = -extent; column <= extent; column += 1) {
+      for (let row = -extent; row <= extent; row += 1) {
+        const x = current.x + column * spacing;
+        const y = current.y + row * spacing;
+        if (Math.hypot(x - current.x, y - current.y) >= current.radius * 0.86) {
+          continue;
+        }
+
+        const endX = x + directionX * arrowLength;
+        const endY = y + directionY * arrowLength;
+        targetContext.save();
+        targetContext.strokeStyle = "rgba(49, 92, 102, 0.58)";
+        targetContext.fillStyle = "rgba(49, 92, 102, 0.68)";
+        targetContext.lineWidth = 1.25;
+        targetContext.beginPath();
+        targetContext.moveTo(x, y);
+        targetContext.lineTo(endX, endY);
+        targetContext.stroke();
+        targetContext.beginPath();
+        targetContext.moveTo(endX, endY);
+        targetContext.lineTo(
+          endX - Math.cos(angle - 0.55) * headLength,
+          endY - Math.sin(angle - 0.55) * headLength
+        );
+        targetContext.lineTo(
+          endX - Math.cos(angle + 0.55) * headLength,
+          endY - Math.sin(angle + 0.55) * headLength
+        );
+        targetContext.closePath();
+        targetContext.fill();
+        targetContext.restore();
+      }
+    }
   }
 }
 
@@ -1497,6 +1636,7 @@ function update(deltaSeconds) {
   gameState.ambienttemp = ambientTemperatureMean
     + ambientTemperatureAmplitude * Math.sin(gameState.ambienttemperaturephase);
 
+  updateCurrentZones(deltaSeconds);
   for (const capstan of gameState.capstans) {
     updateCapstanHaul(capstan, deltaSeconds);
   }
@@ -1510,6 +1650,8 @@ function render() {
   if (backgroundCanvas) {
     context.drawImage(backgroundCanvas, 0, 0, canvasWidth, canvasHeight);
   }
+
+  drawCurrentZones(context);
 
   for (const capstan of gameState.capstans) {
     drawCapstanChain(context, capstan);
