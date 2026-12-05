@@ -108,11 +108,58 @@ function drawMonospaceText(targetContext, text, x, y, options = {}) {
   });
 }
 
+function ensurePawlEngaged(capstan) {
+  if (capstan.pawlEngaged === undefined) {
+    capstan.pawlEngaged = true;
+  }
+  if (typeof capstan.pawlEngaged !== "boolean") {
+    throw new TypeError("Capstan pawlEngaged must be a boolean.");
+  }
+  return capstan.pawlEngaged;
+}
+
+function drawCapstanPawl(targetContext, radius, engaged) {
+  const pivotAngle = -Math.PI / 4;
+  const contactAngle = pivotAngle + 0.1;
+  const pivotX = Math.cos(pivotAngle) * radius * 1.16;
+  const pivotY = Math.sin(pivotAngle) * radius * 1.16;
+  const contactRadius = engaged ? radius * 0.87 : radius * 1.1;
+  const contactX = Math.cos(contactAngle) * contactRadius;
+  const contactY = Math.sin(contactAngle) * contactRadius;
+  const leverX = contactX - pivotX;
+  const leverY = contactY - pivotY;
+  const leverLength = Math.hypot(leverX, leverY);
+  const normalX = -leverY / leverLength;
+  const normalY = leverX / leverLength;
+  const leverWidth = radius * 0.065;
+  const tipX = contactX + (leverX / leverLength) * leverWidth * 1.6;
+  const tipY = contactY + (leverY / leverLength) * leverWidth * 1.6;
+
+  targetContext.beginPath();
+  targetContext.moveTo(pivotX + normalX * leverWidth, pivotY + normalY * leverWidth);
+  targetContext.lineTo(contactX + normalX * leverWidth * 0.55, contactY + normalY * leverWidth * 0.55);
+  targetContext.lineTo(tipX, tipY);
+  targetContext.lineTo(contactX - normalX * leverWidth * 0.55, contactY - normalY * leverWidth * 0.55);
+  targetContext.lineTo(pivotX - normalX * leverWidth, pivotY - normalY * leverWidth);
+  targetContext.closePath();
+  fillBrass(targetContext, engaged ? "#8f3f2d" : "#dfbf81");
+  strokeInk(targetContext, chartStyle.sepiaInk, 0.85);
+
+  targetContext.beginPath();
+  targetContext.arc(pivotX, pivotY, radius * 0.13, 0, Math.PI * 2);
+  fillBrass(targetContext, "#e4c47f");
+  strokeInk(targetContext, chartStyle.sepiaInk, 0.9);
+  targetContext.beginPath();
+  targetContext.arc(pivotX, pivotY, radius * 0.045, 0, Math.PI * 2);
+  fillBrass(targetContext, chartStyle.sepiaInk);
+}
+
 function drawCapstan(targetContext, capstan) {
   const { x, y } = capstan;
   const radius = capstan.radius ?? 34;
   const rotation = capstan.rotation ?? 0;
   const toothCount = capstan.toothCount ?? 16;
+  const pawlEngaged = ensurePawlEngaged(capstan);
 
   if (
     !Number.isFinite(x)
@@ -250,6 +297,7 @@ function drawCapstan(targetContext, capstan) {
   fillBrass(targetContext, "#5b3e22");
 
   targetContext.restore();
+  drawCapstanPawl(targetContext, radius, pawlEngaged);
   targetContext.restore();
 }
 
@@ -381,6 +429,19 @@ function crankCapstan(capstan) {
   capstan.rotation = (rotation + (Math.PI * 2) / toothCount) % (Math.PI * 2);
 }
 
+function unwindCapstan(capstan) {
+  if (ensurePawlEngaged(capstan)) {
+    return false;
+  }
+  const toothCount = getCapstanToothCount(capstan);
+  const rotation = capstan.rotation ?? 0;
+  if (!Number.isFinite(rotation)) {
+    throw new TypeError("Capstan rotation must be a finite number.");
+  }
+  capstan.rotation = (rotation - (Math.PI * 2) / toothCount + Math.PI * 2) % (Math.PI * 2);
+  return true;
+}
+
 function handleKeyDown(event) {
   const key = event.key.toLowerCase();
   const aimStep = key === "w" || event.key === "ArrowUp"
@@ -389,13 +450,14 @@ function handleKeyDown(event) {
       ? azimuthStepDegrees
       : 0;
   const crank = key === "d" || event.key === "ArrowRight";
+  const togglePawl = event.code === "Space" || event.key === " ";
 
-  if (aimStep === 0 && !crank) {
+  if (aimStep === 0 && !crank && !togglePawl) {
     return;
   }
 
   event.preventDefault();
-  if (crank && event.repeat) {
+  if ((crank || togglePawl) && event.repeat) {
     return;
   }
 
@@ -405,6 +467,15 @@ function handleKeyDown(event) {
 
   const capstan = getActiveCapstan();
   if (!capstan) {
+    return;
+  }
+
+  ensurePawlEngaged(capstan);
+  if (togglePawl) {
+    capstan.pawlEngaged = !capstan.pawlEngaged;
+    if (pointerCrank && pointerCrank.capstanIndex === gameState.activecapstanindex) {
+      pointerCrank.accumulatedAngle = 0;
+    }
     return;
   }
 
@@ -471,6 +542,7 @@ function handlePointerDown(event) {
   event.preventDefault();
   const capstan = gameState.capstans[capstanIndex];
   capstan.haulingAzimuth = capstan.haulingAzimuth ?? 0;
+  ensurePawlEngaged(capstan);
   const distance = Math.hypot(position.x - capstan.x, position.y - capstan.y);
   pointerCrank = {
     pointerId: event.pointerId,
@@ -525,15 +597,18 @@ function handlePointerMove(event) {
   }
   pointerCrank.lastAngle = angle;
 
-  if (angleDelta <= 0) {
-    return;
-  }
-
   pointerCrank.accumulatedAngle += angleDelta;
   const ratchetStep = (Math.PI * 2) / getCapstanToothCount(capstan);
   while (pointerCrank.accumulatedAngle >= ratchetStep) {
     crankCapstan(capstan);
     pointerCrank.accumulatedAngle -= ratchetStep;
+  }
+  while (pointerCrank.accumulatedAngle <= -ratchetStep) {
+    if (!unwindCapstan(capstan)) {
+      pointerCrank.accumulatedAngle = 0;
+      break;
+    }
+    pointerCrank.accumulatedAngle += ratchetStep;
   }
 }
 
