@@ -107,6 +107,151 @@ function drawMonospaceText(targetContext, text, x, y, options = {}) {
   });
 }
 
+function drawCapstan(targetContext, capstan) {
+  const { x, y } = capstan;
+  const radius = capstan.radius ?? 34;
+  const rotation = capstan.rotation ?? 0;
+  const toothCount = capstan.toothCount ?? 16;
+
+  if (
+    !Number.isFinite(x)
+    || !Number.isFinite(y)
+    || !Number.isFinite(radius)
+    || !Number.isFinite(rotation)
+    || radius <= 0
+    || !Number.isInteger(toothCount)
+    || toothCount < 8
+  ) {
+    throw new TypeError("Capstans require finite coordinates, a positive radius, and at least 8 teeth.");
+  }
+
+  targetContext.save();
+  targetContext.translate(x, y);
+
+  const baseGradient = targetContext.createRadialGradient(
+    -radius * 0.35,
+    -radius * 0.38,
+    radius * 0.08,
+    0,
+    0,
+    radius * 1.3
+  );
+  baseGradient.addColorStop(0, "#e5cb91");
+  baseGradient.addColorStop(0.7, "#b58a4a");
+  baseGradient.addColorStop(1, "#76542d");
+
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 1.28, 0, Math.PI * 2);
+  fillBrass(targetContext, baseGradient);
+  strokeInk(targetContext, chartStyle.sepiaInk, 1.2);
+
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 1.12, 0, Math.PI * 2);
+  strokeInk(targetContext, "rgba(255, 232, 179, 0.75)", 1);
+
+  const boltCount = 6;
+  for (let i = 0; i < boltCount; i += 1) {
+    const angle = (Math.PI * 2 * i) / boltCount - Math.PI / 2;
+    const boltX = Math.cos(angle) * radius * 1.12;
+    const boltY = Math.sin(angle) * radius * 1.12;
+    const boltRadius = radius * 0.075;
+
+    targetContext.beginPath();
+    targetContext.arc(boltX, boltY, boltRadius, 0, Math.PI * 2);
+    fillBrass(targetContext, "#e4c47f");
+    strokeInk(targetContext, chartStyle.sepiaInk, 0.9);
+
+    targetContext.beginPath();
+    targetContext.moveTo(boltX - boltRadius * 0.42, boltY);
+    targetContext.lineTo(boltX + boltRadius * 0.42, boltY);
+    strokeInk(targetContext, "rgba(74, 49, 25, 0.8)", 0.8);
+  }
+
+  targetContext.save();
+  targetContext.rotate(rotation);
+
+  const rootRadius = radius * 0.86;
+  const toothStep = (Math.PI * 2) / toothCount;
+  let firstPoint = true;
+  targetContext.beginPath();
+  for (let tooth = 0; tooth < toothCount; tooth += 1) {
+    const toothAngle = tooth * toothStep;
+    const toothPoints = [
+      [toothAngle - toothStep * 0.5, rootRadius],
+      [toothAngle - toothStep * 0.28, radius],
+      [toothAngle + toothStep * 0.28, radius],
+      [toothAngle + toothStep * 0.5, rootRadius],
+    ];
+
+    for (const [angle, pointRadius] of toothPoints) {
+      const pointX = Math.cos(angle) * pointRadius;
+      const pointY = Math.sin(angle) * pointRadius;
+      if (firstPoint) {
+        targetContext.moveTo(pointX, pointY);
+        firstPoint = false;
+      } else {
+        targetContext.lineTo(pointX, pointY);
+      }
+    }
+  }
+  targetContext.closePath();
+
+  const gearGradient = targetContext.createRadialGradient(
+    -radius * 0.25,
+    -radius * 0.3,
+    radius * 0.08,
+    0,
+    0,
+    radius
+  );
+  gearGradient.addColorStop(0, "#f0d99f");
+  gearGradient.addColorStop(0.65, "#bd914e");
+  gearGradient.addColorStop(1, "#805a2e");
+  fillBrass(targetContext, gearGradient);
+  strokeInk(targetContext, chartStyle.sepiaInk, 1.15);
+
+  targetContext.lineCap = "round";
+  for (let i = 0; i < 8; i += 1) {
+    const angle = (Math.PI * 2 * i) / 8;
+    targetContext.beginPath();
+    targetContext.moveTo(Math.cos(angle) * radius * 0.2, Math.sin(angle) * radius * 0.2);
+    targetContext.lineTo(Math.cos(angle) * radius * 0.59, Math.sin(angle) * radius * 0.59);
+    strokeInk(targetContext, "rgba(91, 62, 34, 0.78)", radius * 0.065);
+  }
+
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 0.66, 0, Math.PI * 2);
+  strokeInk(targetContext, "rgba(255, 232, 179, 0.9)", radius * 0.025);
+
+  const drumGradient = targetContext.createRadialGradient(
+    -radius * 0.12,
+    -radius * 0.16,
+    radius * 0.03,
+    0,
+    0,
+    radius * 0.43
+  );
+  drumGradient.addColorStop(0, "#f3dba0");
+  drumGradient.addColorStop(0.72, "#bd914e");
+  drumGradient.addColorStop(1, "#76542d");
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 0.43, 0, Math.PI * 2);
+  fillBrass(targetContext, drumGradient);
+  strokeInk(targetContext, chartStyle.sepiaInk, 1);
+
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 0.16, 0, Math.PI * 2);
+  fillBrass(targetContext, "#8b642f");
+  strokeInk(targetContext, "rgba(255, 232, 179, 0.8)", 1);
+
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 0.055, 0, Math.PI * 2);
+  fillBrass(targetContext, "#5b3e22");
+
+  targetContext.restore();
+  targetContext.restore();
+}
+
 let canvasWidth = 0;
 let canvasHeight = 0;
 let canvasPixelRatio = 0;
@@ -404,13 +549,24 @@ function resizeCanvas() {
 }
 
 function update(deltaSeconds) {
-  // Add fixed-step game logic here.
+  for (const capstan of gameState.capstans) {
+    const rotationSpeed = capstan.rotationSpeed ?? 0.6;
+    if (!Number.isFinite(rotationSpeed)) {
+      throw new TypeError("Capstan rotationSpeed must be a finite number.");
+    }
+
+    capstan.rotation = ((capstan.rotation ?? 0) + rotationSpeed * deltaSeconds) % (Math.PI * 2);
+  }
 }
 
 function render() {
   context.clearRect(0, 0, canvasWidth, canvasHeight);
   if (backgroundCanvas) {
     context.drawImage(backgroundCanvas, 0, 0, canvasWidth, canvasHeight);
+  }
+
+  for (const capstan of gameState.capstans) {
+    drawCapstan(context, capstan);
   }
 }
 
