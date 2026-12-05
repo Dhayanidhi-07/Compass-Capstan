@@ -1146,6 +1146,56 @@ function drawCurrentZones(targetContext) {
   }
 }
 
+function applyPassiveBackdrive(capstan, extension, effectiveChainLength, deltaSeconds) {
+  const rate = capstan.passiveBackdriveRate;
+  if (rate === undefined) {
+    return extension;
+  }
+
+  const accumulator = capstan.backdriveAccumulator ?? 0;
+  if (
+    !Number.isFinite(rate)
+    || rate < 0
+    || !Number.isFinite(accumulator)
+    || accumulator < 0
+  ) {
+    throw new TypeError("Capstan passiveBackdriveRate and accumulator must be non-negative finite numbers.");
+  }
+  if (
+    rate === 0
+    || ensurePawlEngaged(capstan)
+    || Math.cos(gameState.ambienttemperaturephase) >= 0
+    || extension <= 0
+  ) {
+    capstan.backdriveAccumulator = 0;
+    return extension;
+  }
+
+  const takeUpPerTooth = capstan.chainTakeUpPerTooth ?? 5;
+  if (!Number.isFinite(takeUpPerTooth) || takeUpPerTooth <= 0) {
+    throw new TypeError("Capstan chain take-up must be a positive finite number.");
+  }
+  const totalBackdrive = accumulator + rate * deltaSeconds;
+  const teeth = Math.floor(totalBackdrive / takeUpPerTooth);
+  capstan.backdriveAccumulator = totalBackdrive - teeth * takeUpPerTooth;
+  if (teeth === 0) {
+    return extension;
+  }
+
+  const expansionFactor = effectiveChainLength / capstan.chainLength;
+  const toothCount = getCapstanToothCount(capstan);
+  const rotation = capstan.rotation ?? 0;
+  if (!Number.isFinite(expansionFactor) || expansionFactor <= 0 || !Number.isFinite(rotation)) {
+    throw new TypeError("Passive capstan backdrive requires finite rotation and a positive chain expansion factor.");
+  }
+  capstan.chainLength += (teeth * takeUpPerTooth) / expansionFactor;
+  capstan.rotation = (
+    (rotation - (Math.PI * 2 * teeth) / toothCount) % (Math.PI * 2) + Math.PI * 2
+  ) % (Math.PI * 2);
+  setChainMotion(capstan, -1);
+  return Math.max(0, extension - teeth * takeUpPerTooth);
+}
+
 function updateCapstanHaul(capstan, deltaSeconds) {
   const slipTimer = capstan.pawlSlipTimer ?? 0;
   if (!Number.isFinite(slipTimer) || slipTimer < 0) {
@@ -1196,7 +1246,17 @@ function updateCapstanHaul(capstan, deltaSeconds) {
   capstan.chainPhase = ((chainPhase + chainMotionDirection * chainMotion * deltaSeconds) % 1 + 1) % 1;
   capstan.chainMotion = chainMotion * Math.exp(-4 * deltaSeconds);
 
-  const extension = distance - effectiveChainLength;
+  let extension = distance - effectiveChainLength;
+  if (extension <= 0) {
+    if (capstan.passiveBackdriveRate !== undefined) {
+      capstan.backdriveAccumulator = 0;
+    }
+    capstan.chainTension = 0;
+    capstan.haulTorque = 0;
+    return;
+  }
+
+  extension = applyPassiveBackdrive(capstan, extension, effectiveChainLength, deltaSeconds);
   if (extension <= 0) {
     capstan.chainTension = 0;
     capstan.haulTorque = 0;
@@ -2214,6 +2274,111 @@ function initializeCalmSoundingsLevel() {
   levelSnapshot = null;
 }
 
+function initializeCrossCurrentStraitLevel() {
+  if (gameState.currentlevel !== 2) {
+    return;
+  }
+
+  const capstanX = canvasWidth * 0.18;
+  const capstanY = canvasHeight * 0.58;
+  const bargeX = canvasWidth * 0.82;
+  const bargeY = canvasHeight * 0.58;
+  const bargeLength = Math.min(108, Math.max(72, canvasWidth * 0.32));
+  const bargeBeam = Math.min(42, Math.max(30, canvasWidth * 0.13));
+  const berthWidth = Math.min(150, Math.max(96, canvasWidth * 0.3));
+  const berthHeight = Math.min(120, Math.max(72, canvasHeight * 0.14));
+  const berthX = Math.max(8, canvasWidth * 0.04);
+  const berthY = Math.min(canvasHeight - berthHeight - 8, canvasHeight * 0.75);
+  const chainDistance = Math.hypot(bargeX - capstanX, bargeY - capstanY);
+  const currentRadius = Math.hypot(canvasWidth * 0.3, canvasHeight * 0.16);
+
+  gameState.stormduration = 300;
+  gameState.ambienttemperaturecycle = 90;
+  gameState.capstans = [{
+    x: capstanX,
+    y: capstanY,
+    radius: 31,
+    rotation: 0,
+    toothCount: 16,
+    haulingAzimuth: 90,
+    pawlEngaged: false,
+    passiveBackdriveRate: 4,
+    backdriveAccumulator: 0,
+    assignedBargeIndex: 0,
+    chainLength: chainDistance + 3,
+    chainTakeUpPerTooth: 5,
+    chainStiffness: 28,
+    maxHaulForce: 1400,
+  }];
+  gameState.barges = [{
+    x: bargeX,
+    y: bargeY,
+    vx: 0,
+    vy: 0,
+    rotation: 0,
+    length: bargeLength,
+    beam: bargeBeam,
+    collisionRadius: bargeBeam / 2,
+    mass: 1000,
+    waterDrag: 0.2,
+    alignmentRate: 2.8,
+    hullIntegrity: 100,
+    maxHullIntegrity: 100,
+  }];
+  gameState.shoals = [
+    {
+      vertices: [
+        { x: canvasWidth * 0.08, y: canvasHeight * 0.3 },
+        { x: canvasWidth * 0.9, y: canvasHeight * 0.3 },
+        { x: canvasWidth * 0.86, y: canvasHeight * 0.4 },
+        { x: canvasWidth * 0.67, y: canvasHeight * 0.46 },
+        { x: canvasWidth * 0.42, y: canvasHeight * 0.43 },
+        { x: canvasWidth * 0.16, y: canvasHeight * 0.46 },
+        { x: canvasWidth * 0.06, y: canvasHeight * 0.39 },
+      ],
+    },
+    {
+      vertices: [
+        { x: canvasWidth * 0.56, y: canvasHeight * 0.82 },
+        { x: canvasWidth * 0.7, y: canvasHeight * 0.78 },
+        { x: canvasWidth * 0.9, y: canvasHeight * 0.84 },
+        { x: canvasWidth * 0.94, y: canvasHeight * 0.96 },
+        { x: canvasWidth * 0.56, y: canvasHeight * 0.96 },
+      ],
+    },
+  ];
+  gameState.currentzones = [
+    {
+      x: canvasWidth * 0.37,
+      y: canvasHeight * 0.58,
+      radius: currentRadius,
+      vx: 0.8,
+      vy: 10,
+      oscillationFrequency: 0.03,
+      phase: Math.PI / 2,
+    },
+    {
+      x: canvasWidth * 0.67,
+      y: canvasHeight * 0.58,
+      radius: currentRadius,
+      vx: -0.8,
+      vy: -10,
+      oscillationFrequency: 0.03,
+      phase: Math.PI / 2,
+    },
+  ];
+  gameState.moorings = [{
+    x: berthX,
+    y: berthY,
+    width: berthWidth,
+    height: berthHeight,
+    maxDockingSpeed: 8,
+    assignedBargeIndex: 0,
+  }];
+  gameState.activecapstanindex = 0;
+  levelSnapshot = null;
+}
+
 function getStormMagneticDriftDegrees() {
   const remaining = Math.max(0, gameState.stormtimer);
   const urgency = Math.max(0, Math.min(1, (stormWarningSeconds - remaining) / stormWarningSeconds));
@@ -2300,6 +2465,7 @@ function advanceLevel() {
   }
   gameState.currentlevel += 1;
   levelSnapshot = null;
+  initializeCrossCurrentStraitLevel();
   beginCurrentLevel();
   captureLevelSnapshot();
 }
@@ -2474,6 +2640,62 @@ function drawStarterTutorial(targetContext) {
     berthBounds.y + berthBounds.height / 2 - 16,
     132
   );
+}
+
+function drawCrossCurrentTutorial(targetContext) {
+  if (
+    gameState.currentlevel !== 2
+    || gameState.gamestate !== "playing"
+    || gameState.capstans.length === 0
+    || gameState.currentzones.length < 2
+    || gameState.moorings.length === 0
+  ) {
+    return;
+  }
+
+  const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
+  const timerX = Math.max(12, canvasWidth - timerWidth - 16);
+  const narrowChart = canvasWidth < 420;
+  const panelX = 16;
+  const panelY = narrowChart ? 60 : 16;
+  const panelWidth = narrowChart
+    ? Math.max(0, canvasWidth - 32)
+    : Math.max(0, Math.min(168, timerX - 24));
+  if (panelWidth < 64) {
+    return;
+  }
+
+  const contracting = Math.cos(gameState.ambienttemperaturephase) < 0;
+  const coldPeak = contracting && gameState.ambienttemp <= ambientTemperatureMean - 8;
+  const temperatureAdvice = coldPeak
+    ? "COLD PEAK / PAWL ON"
+    : contracting
+      ? "COOLING / ENGAGE PAWL"
+      : "WARMING / SLACK OK";
+  const temperatureColor = contracting ? "#963f2d" : "#315c66";
+
+  targetContext.save();
+  targetContext.fillStyle = "rgba(239, 226, 198, 0.9)";
+  targetContext.fillRect(panelX, panelY, panelWidth, 80);
+  targetContext.strokeStyle = chartStyle.sepiaMuted;
+  targetContext.lineWidth = 0.8;
+  targetContext.strokeRect(panelX, panelY, panelWidth, 80);
+  [
+    "CHART 02 / CROSS-CURRENT",
+    "W/S AIM INTO THE SET",
+    "SPACE LOCKS THE PAWL",
+    `TEMP ${gameState.ambienttemp.toFixed(1)} C`,
+    temperatureAdvice,
+  ].forEach((line, index) => {
+    drawMonospaceText(targetContext, line, panelX + 6, panelY + 10 + index * 14, {
+      size: index === 0 ? 7 : 7.2,
+      weight: index === 0 || index === 4 ? "bold" : "normal",
+      color: index === 0 ? chartStyle.sepiaInk : index === 4 ? temperatureColor : "#315c66",
+      baseline: "middle",
+      maxWidth: Math.max(0, panelWidth - 12),
+    });
+  });
+  targetContext.restore();
 }
 
 function drawGameOutcomeOverlay(targetContext) {
@@ -2665,6 +2887,7 @@ function render() {
   drawStormTimer(context);
   if (gameState.gamestate === "playing") {
     drawStarterTutorial(context);
+    drawCrossCurrentTutorial(context);
   }
   if (gameState.gamestate !== "playing") {
     drawGameOutcomeOverlay(context);
