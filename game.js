@@ -618,6 +618,94 @@ function getCurrentVelocityAt(x, y) {
   };
 }
 
+function traceCurrentStreamline(startX, startY, direction, stepLength, maxSteps) {
+  const points = [{ x: startX, y: startY }];
+  let x = startX;
+  let y = startY;
+
+  for (let step = 0; step < maxSteps; step += 1) {
+    const velocity = getCurrentVelocityAt(x, y);
+    const speed = Math.hypot(velocity.vx, velocity.vy);
+    if (speed < 0.01) {
+      break;
+    }
+
+    const midpointX = x + (velocity.vx / speed) * direction * stepLength * 0.5;
+    const midpointY = y + (velocity.vy / speed) * direction * stepLength * 0.5;
+    const midpointVelocity = getCurrentVelocityAt(midpointX, midpointY);
+    const midpointSpeed = Math.hypot(midpointVelocity.vx, midpointVelocity.vy);
+    if (midpointSpeed < 0.01) {
+      break;
+    }
+
+    x += (midpointVelocity.vx / midpointSpeed) * direction * stepLength;
+    y += (midpointVelocity.vy / midpointSpeed) * direction * stepLength;
+    points.push({ x, y });
+  }
+
+  return points;
+}
+
+function drawCurrentStreamlines(targetContext) {
+  const stepLength = 5;
+  const maxSteps = Math.min(
+    256,
+    Math.ceil(Math.hypot(canvasWidth, canvasHeight) / stepLength)
+  );
+
+  for (const zone of gameState.currentzones) {
+    const current = getCurrentZoneState(zone);
+    const speed = Math.hypot(current.vx, current.vy);
+    if (
+      speed < 0.01
+      || current.x + current.radius < 0
+      || current.x - current.radius > canvasWidth
+      || current.y + current.radius < 0
+      || current.y - current.radius > canvasHeight
+    ) {
+      continue;
+    }
+
+    const perpendicularX = -current.vy / speed;
+    const perpendicularY = current.vx / speed;
+    const seedSpacing = Math.max(22, Math.min(42, current.radius / 4));
+    const seedCount = Math.min(
+      11,
+      Math.max(3, Math.floor((current.radius * 1.4) / seedSpacing) + 1)
+    );
+    const streamAlpha = Math.min(0.62, 0.24 + speed * 0.025);
+    const dashSpeed = speed * 2;
+    for (let index = 0; index < seedCount; index += 1) {
+      const offset = (
+        (index / (seedCount - 1)) * 1.4 - 0.7
+      ) * current.radius;
+      const startX = current.x + perpendicularX * offset;
+      const startY = current.y + perpendicularY * offset;
+      const backward = traceCurrentStreamline(startX, startY, -1, stepLength, maxSteps);
+      const forward = traceCurrentStreamline(startX, startY, 1, stepLength, maxSteps);
+      const points = backward.reverse().concat(forward.slice(1));
+      if (points.length < 2) {
+        continue;
+      }
+
+      targetContext.save();
+      targetContext.beginPath();
+      targetContext.moveTo(points[0].x, points[0].y);
+      for (let index = 1; index < points.length; index += 1) {
+        targetContext.lineTo(points[index].x, points[index].y);
+      }
+      targetContext.strokeStyle = `rgba(49, 92, 102, ${streamAlpha})`;
+      targetContext.lineWidth = 1.15;
+      targetContext.lineCap = "round";
+      targetContext.lineJoin = "round";
+      targetContext.setLineDash([2, 8]);
+      targetContext.lineDashOffset = -currentStreamlineTime * dashSpeed;
+      targetContext.stroke();
+      targetContext.restore();
+    }
+  }
+}
+
 function drawCurrentZones(targetContext) {
   for (const zone of gameState.currentzones) {
     const current = getCurrentZoneState(zone);
@@ -1338,6 +1426,7 @@ let canvasPixelRatio = 0;
 let backgroundCanvas = null;
 let previousTime = 0;
 let accumulator = 0;
+let currentStreamlineTime = 0;
 
 function createGrainTile(pixelRatio) {
   const tileSize = 128;
@@ -1629,6 +1718,7 @@ function resizeCanvas() {
 }
 
 function update(deltaSeconds) {
+  currentStreamlineTime = (currentStreamlineTime + deltaSeconds) % 3600;
   gameState.ambienttemperaturephase = (
     gameState.ambienttemperaturephase
     + (Math.PI * 2 * deltaSeconds) / ambientTemperatureCycleSeconds
@@ -1652,6 +1742,7 @@ function render() {
   }
 
   drawCurrentZones(context);
+  drawCurrentStreamlines(context);
 
   for (const capstan of gameState.capstans) {
     drawCapstanChain(context, capstan);
