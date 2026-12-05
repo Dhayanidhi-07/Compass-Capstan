@@ -6,6 +6,8 @@ const azimuthStepDegrees = 1;
 const ambientTemperatureMean = 20;
 const ambientTemperatureAmplitude = 12;
 const ambientTemperatureCycleSeconds = 180;
+const chainThermalExpansionCoefficient = 0.004;
+const expandedChainTakeUpMultiplier = 1.5;
 const chartStyle = Object.freeze({
   sepiaInk: "#5b3e22",
   sepiaMuted: "rgba(91, 62, 34, 0.36)",
@@ -505,7 +507,7 @@ function updateCapstanHaul(capstan, deltaSeconds) {
     return;
   }
 
-  const { distance, chainLength } = ensureChainLength(capstan, barge);
+  const { distance, effectiveChainLength } = ensureChainLength(capstan, barge);
   const chainPhase = capstan.chainPhase ?? 0;
   const chainMotion = capstan.chainMotion ?? 0;
   const chainMotionDirection = capstan.chainMotionDirection ?? 1;
@@ -532,7 +534,7 @@ function updateCapstanHaul(capstan, deltaSeconds) {
   capstan.chainPhase = ((chainPhase + chainMotionDirection * chainMotion * deltaSeconds) % 1 + 1) % 1;
   capstan.chainMotion = chainMotion * Math.exp(-4 * deltaSeconds);
 
-  const extension = distance - chainLength;
+  const extension = distance - effectiveChainLength;
   if (extension <= 0) {
     return;
   }
@@ -724,6 +726,11 @@ function ensureChainLength(capstan, barge) {
   if (!Number.isFinite(capstan.chainLength) || capstan.chainLength <= 0) {
     throw new TypeError("Capstan chainLength must be a positive finite number.");
   }
+  const temperatureDelta = gameState.ambienttemp - ambientTemperatureMean;
+  const expansionFactor = 1 + temperatureDelta * chainThermalExpansionCoefficient;
+  if (!Number.isFinite(expansionFactor) || expansionFactor <= 0) {
+    throw new RangeError("Ambient temperature produces an invalid chain expansion factor.");
+  }
 
   if (capstan.haulingAzimuth === undefined) {
     capstan.haulingAzimuth = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
@@ -731,7 +738,11 @@ function ensureChainLength(capstan, barge) {
   if (!Number.isFinite(capstan.haulingAzimuth) || capstan.haulingAzimuth < 0 || capstan.haulingAzimuth >= 360) {
     throw new TypeError("Linked capstan haulingAzimuth must be between 0 and 360 degrees.");
   }
-  return { distance, chainLength: capstan.chainLength };
+  return {
+    distance,
+    chainLength: capstan.chainLength,
+    effectiveChainLength: capstan.chainLength * expansionFactor,
+  };
 }
 
 function drawCapstanChain(targetContext, capstan) {
@@ -740,10 +751,11 @@ function drawCapstanChain(targetContext, capstan) {
     return;
   }
 
-  const { distance, chainLength } = ensureChainLength(capstan, barge);
-  const slack = Math.max(0, chainLength - distance);
+  const { distance, effectiveChainLength } = ensureChainLength(capstan, barge);
+  const slack = Math.max(0, effectiveChainLength - distance);
   const controlX = (capstan.x + barge.x) / 2;
-  const controlY = (capstan.y + barge.y) / 2 + Math.min(42, 3 + slack * 0.55);
+  const sag = Math.min(42, slack * 0.55);
+  const controlY = (capstan.y + barge.y) / 2 + sag;
   const curvePoint = (t) => {
     const inverse = 1 - t;
     return {
@@ -805,9 +817,16 @@ function adjustChainLength(capstan, amount) {
   if (!barge) {
     return;
   }
-  const { chainLength } = ensureChainLength(capstan, barge);
-  const takeUpPerTooth = capstan.chainTakeUpPerTooth ?? 5;
+  const { distance, chainLength, effectiveChainLength } = ensureChainLength(capstan, barge);
+  let takeUpPerTooth = capstan.chainTakeUpPerTooth ?? 5;
   const minimumLength = capstan.minimumChainLength ?? 8;
+  if (
+    amount < 0
+    && gameState.ambienttemp > ambientTemperatureMean
+    && effectiveChainLength > distance
+  ) {
+    takeUpPerTooth *= expandedChainTakeUpMultiplier;
+  }
   if (
     !Number.isFinite(takeUpPerTooth)
     || takeUpPerTooth <= 0
