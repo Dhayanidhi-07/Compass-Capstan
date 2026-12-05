@@ -3,6 +3,19 @@ const context = canvas.getContext("2d");
 const stepSeconds = 1 / 60;
 const maxFrameSeconds = 0.25;
 
+const gameState = {
+  gamestate: "playing",
+  currentlevel: 1,
+  stormtimer: 0,
+  ambienttemp: 20,
+  activecapstanindex: -1,
+  capstans: [],
+  barges: [],
+  shoals: [],
+  currentzones: [],
+  moorings: [],
+};
+
 if (!context) {
   throw new Error("Unable to create a 2D canvas context.");
 }
