@@ -29,8 +29,10 @@ const gameState = {
   gamestate: "playing",
   currentlevel: 1,
   stormtimer: stormDurationSeconds,
+  stormduration: stormDurationSeconds,
   ambienttemp: ambientTemperatureMean,
   ambienttemperaturephase: 0,
+  ambienttemperaturecycle: ambientTemperatureCycleSeconds,
   activecapstanindex: -1,
   capstans: [],
   barges: [],
@@ -2128,6 +2130,90 @@ function resizeCanvas() {
   backgroundCanvas = createParchmentBackground(canvasWidth, canvasHeight, pixelRatio);
 }
 
+function initializeCalmSoundingsLevel() {
+  if (
+    gameState.currentlevel !== 1
+    || gameState.capstans.length > 0
+    || gameState.barges.length > 0
+  ) {
+    return;
+  }
+
+  const capstanX = canvasWidth * 0.21;
+  const capstanY = canvasHeight * 0.68;
+  const bargeX = canvasWidth * 0.73;
+  const bargeY = canvasHeight * 0.68;
+  const bargeLength = Math.min(108, Math.max(72, canvasWidth * 0.32));
+  const bargeBeam = Math.min(42, Math.max(30, canvasWidth * 0.13));
+  const berthWidth = Math.min(150, Math.max(96, canvasWidth * 0.36));
+  const berthHeight = Math.min(120, Math.max(72, canvasHeight * 0.12));
+  const berthX = Math.max(8, capstanX - berthWidth / 2);
+  const berthY = Math.min(canvasHeight - berthHeight - 8, canvasHeight * 0.82);
+  const chainDistance = Math.hypot(bargeX - capstanX, bargeY - capstanY);
+  const shoalVertices = [
+    { x: canvasWidth * 0.64, y: canvasHeight * 0.27 },
+    { x: canvasWidth * 0.84, y: canvasHeight * 0.25 },
+    { x: canvasWidth * 0.94, y: canvasHeight * 0.33 },
+    { x: canvasWidth * 0.88, y: canvasHeight * 0.39 },
+    { x: canvasWidth * 0.67, y: canvasHeight * 0.38 },
+    { x: canvasWidth * 0.60, y: canvasHeight * 0.32 },
+  ];
+
+  gameState.stormduration = 300;
+  gameState.stormtimer = gameState.stormduration;
+  gameState.ambienttemperaturecycle = 480;
+  gameState.capstans = [{
+    x: capstanX,
+    y: capstanY,
+    radius: 31,
+    rotation: 0,
+    toothCount: 16,
+    haulingAzimuth: (
+      (Math.atan2(bargeX - capstanX, capstanY - bargeY) * 180) / Math.PI + 360
+    ) % 360,
+    pawlEngaged: true,
+    assignedBargeIndex: 0,
+    chainLength: chainDistance + 36,
+    chainTakeUpPerTooth: 5,
+    maxHaulForce: 1400,
+  }];
+  gameState.barges = [{
+    x: bargeX,
+    y: bargeY,
+    vx: 0,
+    vy: 0,
+    rotation: 0,
+    length: bargeLength,
+    beam: bargeBeam,
+    collisionRadius: bargeBeam / 2,
+    mass: 900,
+    waterDrag: 0.24,
+    alignmentRate: 2.8,
+    hullIntegrity: 100,
+    maxHullIntegrity: 100,
+  }];
+  gameState.shoals = [{ vertices: shoalVertices }];
+  gameState.currentzones = [{
+    x: canvasWidth * 0.5,
+    y: canvasHeight * 0.66,
+    radius: Math.hypot(canvasWidth * 0.3, canvasHeight * 0.17),
+    vx: 2.8,
+    vy: 0.55,
+    oscillationFrequency: 0,
+    phase: Math.PI / 2,
+  }];
+  gameState.moorings = [{
+    x: berthX,
+    y: berthY,
+    width: berthWidth,
+    height: berthHeight,
+    maxDockingSpeed: 8,
+    assignedBargeIndex: 0,
+  }];
+  gameState.activecapstanindex = 0;
+  levelSnapshot = null;
+}
+
 function getStormMagneticDriftDegrees() {
   const remaining = Math.max(0, gameState.stormtimer);
   const urgency = Math.max(0, Math.min(1, (stormWarningSeconds - remaining) / stormWarningSeconds));
@@ -2187,7 +2273,7 @@ function restoreLevelSnapshot() {
 
 function beginCurrentLevel() {
   gameState.gamestate = "playing";
-  gameState.stormtimer = stormDurationSeconds;
+  gameState.stormtimer = gameState.stormduration;
   gameState.ambienttemp = ambientTemperatureMean;
   gameState.ambienttemperaturephase = 0;
   gameState.activecapstanindex = -1;
@@ -2258,6 +2344,136 @@ function drawStormTimer(targetContext) {
     baseline: "middle",
   });
   targetContext.restore();
+}
+
+function drawStarterCallout(targetContext, anchorX, anchorY, lines, preferredX, preferredY, requestedWidth) {
+  const width = Math.min(requestedWidth, Math.max(0, canvasWidth - 16));
+  const height = lines.length * 11 + 10;
+  const x = Math.max(8, Math.min(canvasWidth - width - 8, preferredX));
+  const y = Math.max(8, Math.min(canvasHeight - height - 8, preferredY));
+  const leaderX = Math.max(x, Math.min(x + width, anchorX));
+  const leaderY = Math.max(y, Math.min(y + height, anchorY));
+
+  drawProjectionLine(targetContext, anchorX, anchorY, leaderX, leaderY, {
+    color: "rgba(78, 56, 37, 0.48)",
+    width: 0.75,
+    dash: [2, 3],
+  });
+  targetContext.save();
+  targetContext.fillStyle = "rgba(239, 226, 198, 0.9)";
+  targetContext.fillRect(x, y, width, height);
+  targetContext.strokeStyle = "rgba(91, 62, 34, 0.58)";
+  targetContext.lineWidth = 0.75;
+  targetContext.strokeRect(x, y, width, height);
+  lines.forEach((line, index) => {
+    drawMonospaceText(targetContext, line, x + 5, y + 9 + index * 11, {
+      size: index === 0 ? 7.5 : 7,
+      weight: index === 0 ? "bold" : "normal",
+      color: index === 0 ? chartStyle.sepiaInk : "#315c66",
+      baseline: "middle",
+      maxWidth: Math.max(0, width - 10),
+    });
+  });
+  targetContext.restore();
+}
+
+function drawStarterTutorial(targetContext) {
+  if (
+    gameState.currentlevel !== 1
+    || gameState.gamestate !== "playing"
+    || gameState.capstans.length === 0
+    || gameState.currentzones.length === 0
+    || gameState.moorings.length === 0
+  ) {
+    return;
+  }
+
+  const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
+  const timerX = Math.max(12, canvasWidth - timerWidth - 16);
+  const narrowChart = canvasWidth < 420;
+  const panelX = 16;
+  const panelY = narrowChart ? 60 : 16;
+  const panelWidth = narrowChart
+    ? Math.max(0, canvasWidth - 32)
+    : Math.max(0, Math.min(168, timerX - 24));
+  if (panelWidth >= 64) {
+    targetContext.save();
+    targetContext.fillStyle = "rgba(239, 226, 198, 0.88)";
+    targetContext.fillRect(panelX, panelY, panelWidth, 66);
+    targetContext.strokeStyle = chartStyle.sepiaMuted;
+    targetContext.lineWidth = 0.8;
+    targetContext.strokeRect(panelX, panelY, panelWidth, 66);
+    [
+      "CHART 01 / CALM SOUNDINGS",
+      "W/S AIM   D CRANK",
+      "SPACE PAWL / DRAG WIND",
+      "CRAB UPSTREAM; DOCK SLOW",
+    ].forEach((line, index) => {
+      drawMonospaceText(targetContext, line, panelX + 6, panelY + 11 + index * 14, {
+        size: index === 0 ? 7 : 7.2,
+        weight: index === 0 ? "bold" : "normal",
+        color: index === 0 ? chartStyle.sepiaInk : "#315c66",
+        baseline: "middle",
+        maxWidth: Math.max(0, panelWidth - 12),
+      });
+    });
+    targetContext.restore();
+  }
+
+  const current = gameState.currentzones[0];
+  drawStarterCallout(
+    targetContext,
+    current.x,
+    current.y,
+    ["GENTLE CURRENT", "CRAB UPSTREAM"],
+    current.x - 62,
+    current.y - current.radius - 24,
+    126
+  );
+
+  const shoal = gameState.shoals[0];
+  if (shoal) {
+    const geometry = getShoalGeometry(shoal);
+    drawMonospaceText(
+      targetContext,
+      "WIDE SHOAL",
+      geometry.centroidX,
+      geometry.centroidY - 4,
+      {
+        size: 6,
+        weight: "bold",
+        color: chartStyle.sepiaInk,
+        align: "center",
+        baseline: "middle",
+        maxWidth: canvasWidth * 0.3,
+      }
+    );
+    drawMonospaceText(
+      targetContext,
+      "PASS WELL CLEAR",
+      geometry.centroidX,
+      geometry.centroidY + 7,
+      {
+        size: 6,
+        color: chartStyle.sepiaInk,
+        align: "center",
+        baseline: "middle",
+        maxWidth: canvasWidth * 0.3,
+      }
+    );
+  }
+
+  const berth = gameState.moorings[0];
+  const berthBounds = getMooringBounds(berth);
+  drawStarterCallout(
+    targetContext,
+    berthBounds.x + berthBounds.width / 2,
+    berthBounds.y + berthBounds.height / 2,
+    ["SAFE BERTH", `DOCK BELOW ${berthBounds.maxDockingSpeed}`],
+    berthBounds.x + berthBounds.width + 8,
+    berthBounds.y + berthBounds.height / 2 - 16,
+    132
+  );
 }
 
 function drawGameOutcomeOverlay(targetContext) {
@@ -2372,6 +2588,9 @@ function update(deltaSeconds) {
   if (!Number.isFinite(gameState.stormtimer)) {
     throw new TypeError("stormtimer must be a finite number.");
   }
+  if (!Number.isFinite(gameState.ambienttemperaturecycle) || gameState.ambienttemperaturecycle <= 0) {
+    throw new TypeError("ambienttemperaturecycle must be a positive finite number.");
+  }
 
   captureLevelSnapshot();
   gameState.stormtimer = Math.max(0, gameState.stormtimer - deltaSeconds);
@@ -2383,7 +2602,7 @@ function update(deltaSeconds) {
   currentStreamlineTime = (currentStreamlineTime + deltaSeconds) % 3600;
   gameState.ambienttemperaturephase = (
     gameState.ambienttemperaturephase
-    + (Math.PI * 2 * deltaSeconds) / ambientTemperatureCycleSeconds
+    + (Math.PI * 2 * deltaSeconds) / gameState.ambienttemperaturecycle
   ) % (Math.PI * 2);
   gameState.ambienttemp = ambientTemperatureMean
     + ambientTemperatureAmplitude * Math.sin(gameState.ambienttemperaturephase);
@@ -2444,6 +2663,9 @@ function render() {
   }
 
   drawStormTimer(context);
+  if (gameState.gamestate === "playing") {
+    drawStarterTutorial(context);
+  }
   if (gameState.gamestate !== "playing") {
     drawGameOutcomeOverlay(context);
   }
@@ -2475,4 +2697,5 @@ canvas.addEventListener("pointerup", endPointerCrank);
 canvas.addEventListener("pointercancel", endPointerCrank);
 canvas.addEventListener("lostpointercapture", endPointerCrank);
 resizeCanvas();
+initializeCalmSoundingsLevel();
 window.requestAnimationFrame(frame);
