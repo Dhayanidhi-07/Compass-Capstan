@@ -520,6 +520,15 @@ function getBargeHullState(barge) {
 }
 
 function updateBarge(barge, deltaSeconds) {
+  if (isBargeDocked(barge)) {
+    barge.vx = 0;
+    barge.vy = 0;
+    barge.angularVelocity = 0;
+    barge.forceX = 0;
+    barge.forceY = 0;
+    return;
+  }
+
   const vx = barge.vx ?? 0;
   const vy = barge.vy ?? 0;
   const rotation = barge.rotation ?? 0;
@@ -723,6 +732,10 @@ function drawShoals(targetContext) {
 }
 
 function resolveBargeShoalCollisions(barge) {
+  if (isBargeDocked(barge)) {
+    return false;
+  }
+
   const collisionRadius = barge.collisionRadius ?? (barge.beam ?? 42) / 2;
   if (!Number.isFinite(collisionRadius) || collisionRadius <= 0) {
     throw new TypeError("Barge collisionRadius must be a positive finite number.");
@@ -760,6 +773,150 @@ function resolveBargeShoalCollisions(barge) {
     }
   }
   return collided;
+}
+
+function getMooringBounds(mooring) {
+  const maxDockingSpeed = mooring.maxDockingSpeed ?? 8;
+  if (
+    !Number.isFinite(mooring.x)
+    || !Number.isFinite(mooring.y)
+    || !Number.isFinite(mooring.width)
+    || !Number.isFinite(mooring.height)
+    || mooring.width <= 0
+    || mooring.height <= 0
+    || !Number.isFinite(maxDockingSpeed)
+    || maxDockingSpeed < 0
+  ) {
+    throw new TypeError("Moorings require finite coordinates, positive dimensions, and a non-negative maxDockingSpeed.");
+  }
+  return {
+    x: mooring.x,
+    y: mooring.y,
+    width: mooring.width,
+    height: mooring.height,
+    maxDockingSpeed,
+  };
+}
+
+function isBargeDocked(barge) {
+  const mooringIndex = barge.dockedMooringIndex;
+  if (mooringIndex === undefined || mooringIndex === -1) {
+    return false;
+  }
+  if (!Number.isInteger(mooringIndex) || mooringIndex < 0 || mooringIndex >= gameState.moorings.length) {
+    throw new RangeError("dockedMooringIndex must refer to an existing mooring or be -1.");
+  }
+  return true;
+}
+
+function tryDockBarge(barge, bargeIndex) {
+  if (isBargeDocked(barge)) {
+    return true;
+  }
+
+  const collisionRadius = barge.collisionRadius ?? (barge.beam ?? 42) / 2;
+  const speed = Math.hypot(barge.vx ?? 0, barge.vy ?? 0);
+  if (!Number.isFinite(collisionRadius) || collisionRadius <= 0 || !Number.isFinite(speed)) {
+    throw new TypeError("Docking barges require a positive collision radius and finite velocity.");
+  }
+
+  for (let index = 0; index < gameState.moorings.length; index += 1) {
+    const mooring = gameState.moorings[index];
+    const bounds = getMooringBounds(mooring);
+    if (mooring.assignedBargeIndex !== undefined) {
+      if (
+        !Number.isInteger(mooring.assignedBargeIndex)
+        || mooring.assignedBargeIndex < 0
+        || mooring.assignedBargeIndex >= gameState.barges.length
+      ) {
+        throw new RangeError("Mooring assignedBargeIndex must refer to an existing barge.");
+      }
+      if (mooring.assignedBargeIndex !== bargeIndex) {
+        continue;
+      }
+    }
+
+    if (
+      speed > bounds.maxDockingSpeed
+      || barge.x - collisionRadius < bounds.x
+      || barge.x + collisionRadius > bounds.x + bounds.width
+      || barge.y - collisionRadius < bounds.y
+      || barge.y + collisionRadius > bounds.y + bounds.height
+    ) {
+      continue;
+    }
+    const occupied = gameState.barges.some(
+      (otherBarge) => otherBarge !== barge && otherBarge.dockedMooringIndex === index
+    );
+    if (occupied) {
+      continue;
+    }
+
+    barge.dockedMooringIndex = index;
+    barge.vx = 0;
+    barge.vy = 0;
+    barge.angularVelocity = 0;
+    barge.forceX = 0;
+    barge.forceY = 0;
+    return true;
+  }
+  return false;
+}
+
+function drawMoorings(targetContext) {
+  for (let index = 0; index < gameState.moorings.length; index += 1) {
+    const mooring = gameState.moorings[index];
+    const bounds = getMooringBounds(mooring);
+    if (
+      mooring.assignedBargeIndex !== undefined
+      && (
+        !Number.isInteger(mooring.assignedBargeIndex)
+        || mooring.assignedBargeIndex < 0
+        || mooring.assignedBargeIndex >= gameState.barges.length
+      )
+    ) {
+      throw new RangeError("Mooring assignedBargeIndex must refer to an existing barge.");
+    }
+    const occupied = gameState.barges.some(
+      (barge) => barge.dockedMooringIndex === index
+    );
+    const color = occupied ? "rgba(74, 105, 73, 0.78)" : "rgba(167, 122, 59, 0.78)";
+
+    targetContext.save();
+    targetContext.fillStyle = occupied
+      ? "rgba(74, 105, 73, 0.055)"
+      : "rgba(167, 122, 59, 0.045)";
+    targetContext.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+    targetContext.strokeStyle = color;
+    targetContext.lineWidth = 1.4;
+    targetContext.setLineDash([5, 4]);
+    targetContext.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
+    targetContext.setLineDash([2, 5]);
+    targetContext.lineWidth = 0.7;
+    targetContext.strokeRect(
+      bounds.x + 5,
+      bounds.y + 5,
+      Math.max(0, bounds.width - 10),
+      Math.max(0, bounds.height - 10)
+    );
+    const labelY = occupied
+      ? bounds.y + bounds.height - 9
+      : bounds.y + 13;
+    drawMonospaceText(
+      targetContext,
+      occupied ? "SECURED" : `BERTH ${String(index + 1).padStart(2, "0")}`,
+      bounds.x + bounds.width / 2,
+      labelY,
+      {
+        size: 9,
+        weight: "bold",
+        color,
+        align: "center",
+        baseline: "middle",
+      }
+    );
+    targetContext.restore();
+  }
 }
 
 function getCurrentZoneState(zone) {
@@ -995,6 +1152,13 @@ function updateCapstanHaul(capstan, deltaSeconds) {
   if (!barge) {
     capstan.chainTension = 0;
     capstan.haulTorque = 0;
+    return;
+  }
+  if (isBargeDocked(barge)) {
+    capstan.chainTension = 0;
+    capstan.haulTorque = 0;
+    barge.forceX = 0;
+    barge.forceY = 0;
     return;
   }
 
@@ -1946,9 +2110,11 @@ function update(deltaSeconds) {
   for (const capstan of gameState.capstans) {
     updateCapstanHaul(capstan, deltaSeconds);
   }
-  for (const barge of gameState.barges) {
+  for (let index = 0; index < gameState.barges.length; index += 1) {
+    const barge = gameState.barges[index];
     updateBarge(barge, deltaSeconds);
     resolveBargeShoalCollisions(barge);
+    tryDockBarge(barge, index);
   }
 }
 
@@ -1959,6 +2125,7 @@ function render() {
   }
 
   drawShoals(context);
+  drawMoorings(context);
   drawCurrentZones(context);
   drawCurrentStreamlines(context);
 
