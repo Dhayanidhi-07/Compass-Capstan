@@ -124,12 +124,12 @@ function ensurePawlEngaged(capstan) {
   return capstan.pawlEngaged;
 }
 
-function drawCapstanPawl(targetContext, radius, engaged) {
+function drawCapstanPawl(targetContext, radius, engaged, slipping) {
   const pivotAngle = -Math.PI / 4;
   const contactAngle = pivotAngle + 0.1;
   const pivotX = Math.cos(pivotAngle) * radius * 1.16;
   const pivotY = Math.sin(pivotAngle) * radius * 1.16;
-  const contactRadius = engaged ? radius * 0.87 : radius * 1.1;
+  const contactRadius = engaged && !slipping ? radius * 0.87 : radius * 1.1;
   const contactX = Math.cos(contactAngle) * contactRadius;
   const contactY = Math.sin(contactAngle) * contactRadius;
   const leverX = contactX - pivotX;
@@ -148,7 +148,7 @@ function drawCapstanPawl(targetContext, radius, engaged) {
   targetContext.lineTo(contactX - normalX * leverWidth * 0.55, contactY - normalY * leverWidth * 0.55);
   targetContext.lineTo(pivotX - normalX * leverWidth, pivotY - normalY * leverWidth);
   targetContext.closePath();
-  fillBrass(targetContext, engaged ? "#8f3f2d" : "#dfbf81");
+  fillBrass(targetContext, slipping ? "#c34b37" : engaged ? "#8f3f2d" : "#dfbf81");
   strokeInk(targetContext, chartStyle.sepiaInk, 0.85);
 
   targetContext.beginPath();
@@ -158,6 +158,45 @@ function drawCapstanPawl(targetContext, radius, engaged) {
   targetContext.beginPath();
   targetContext.arc(pivotX, pivotY, radius * 0.045, 0, Math.PI * 2);
   fillBrass(targetContext, chartStyle.sepiaInk);
+}
+
+function drawTensionGauge(targetContext, radius, capstan) {
+  if (capstan.assignedBargeIndex === undefined || capstan.assignedBargeIndex === -1) {
+    return;
+  }
+
+  const tension = capstan.chainTension ?? 0;
+  const threshold = getPawlSlipThreshold(capstan);
+  if (!Number.isFinite(tension) || tension < 0) {
+    throw new TypeError("Capstan chainTension must be a non-negative finite number.");
+  }
+
+  const width = radius * 1.55;
+  const height = Math.max(3, radius * 0.11);
+  const left = -width / 2;
+  const top = -radius * 1.86;
+  const progress = Math.min(1, tension / (threshold * 1.25));
+  const redZoneStart = width * 0.8;
+  const slipping = (capstan.pawlSlipTimer ?? 0) > 0;
+
+  targetContext.save();
+  targetContext.fillStyle = "rgba(54, 41, 28, 0.88)";
+  targetContext.fillRect(left, top, width, height);
+  targetContext.fillStyle = "rgba(176, 59, 43, 0.62)";
+  targetContext.fillRect(left + redZoneStart, top, width - redZoneStart, height);
+  targetContext.fillStyle = slipping || tension >= threshold ? "#bd4634" : "#b58a4a";
+  targetContext.fillRect(left, top, width * progress, height);
+  targetContext.strokeStyle = "rgba(70, 47, 28, 0.9)";
+  targetContext.lineWidth = 0.8;
+  targetContext.strokeRect(left, top, width, height);
+  drawMonospaceText(targetContext, slipping ? "SLIP" : "LOAD", 0, top - 4, {
+    size: Math.max(6, radius * 0.22),
+    weight: "bold",
+    color: slipping ? "#a53b2d" : chartStyle.sepiaInk,
+    align: "center",
+    baseline: "bottom",
+  });
+  targetContext.restore();
 }
 
 function drawSelectionHalo(targetContext, radius) {
@@ -327,7 +366,8 @@ function drawCapstan(targetContext, capstan, selected = false) {
   fillBrass(targetContext, "#5b3e22");
 
   targetContext.restore();
-  drawCapstanPawl(targetContext, radius, pawlEngaged);
+  drawCapstanPawl(targetContext, radius, pawlEngaged, (capstan.pawlSlipTimer ?? 0) > 0);
+  drawTensionGauge(targetContext, radius, capstan);
   targetContext.restore();
 }
 
@@ -502,8 +542,16 @@ function updateBarge(barge, deltaSeconds) {
 }
 
 function updateCapstanHaul(capstan, deltaSeconds) {
+  const slipTimer = capstan.pawlSlipTimer ?? 0;
+  if (!Number.isFinite(slipTimer) || slipTimer < 0) {
+    throw new TypeError("Capstan pawlSlipTimer must be a non-negative finite number.");
+  }
+  capstan.pawlSlipTimer = Math.max(0, slipTimer - deltaSeconds);
+
   const barge = getAssignedBarge(capstan);
   if (!barge) {
+    capstan.chainTension = 0;
+    capstan.haulTorque = 0;
     return;
   }
 
@@ -513,6 +561,7 @@ function updateCapstanHaul(capstan, deltaSeconds) {
   const chainMotionDirection = capstan.chainMotionDirection ?? 1;
   const chainStiffness = capstan.chainStiffness ?? 18;
   const maxHaulForce = capstan.maxHaulForce ?? 1600;
+  const pawlSlipThreshold = getPawlSlipThreshold(capstan);
   const forceX = barge.forceX ?? 0;
   const forceY = barge.forceY ?? 0;
 
@@ -525,6 +574,7 @@ function updateCapstanHaul(capstan, deltaSeconds) {
     || chainStiffness <= 0
     || !Number.isFinite(maxHaulForce)
     || maxHaulForce <= 0
+    || !Number.isFinite(pawlSlipThreshold)
     || !Number.isFinite(forceX)
     || !Number.isFinite(forceY)
   ) {
@@ -536,11 +586,15 @@ function updateCapstanHaul(capstan, deltaSeconds) {
 
   const extension = distance - effectiveChainLength;
   if (extension <= 0) {
+    capstan.chainTension = 0;
+    capstan.haulTorque = 0;
     return;
   }
 
   const azimuthRadians = (capstan.haulingAzimuth * Math.PI) / 180;
   const tension = Math.min(maxHaulForce, extension * chainStiffness);
+  capstan.chainTension = tension;
+  capstan.haulTorque = tension * (capstan.radius ?? 34);
   barge.forceX = forceX - Math.sin(azimuthRadians) * tension;
   barge.forceY = forceY + Math.cos(azimuthRadians) * tension;
 }
@@ -745,6 +799,21 @@ function ensureChainLength(capstan, barge) {
   };
 }
 
+function getPawlSlipThreshold(capstan) {
+  const maxHaulForce = capstan.maxHaulForce ?? 1600;
+  const threshold = capstan.pawlSlipThreshold ?? maxHaulForce * 0.75;
+  if (
+    !Number.isFinite(maxHaulForce)
+    || maxHaulForce <= 0
+    || !Number.isFinite(threshold)
+    || threshold <= 0
+    || threshold > maxHaulForce
+  ) {
+    throw new TypeError("Capstan pawl slip threshold must be positive and no greater than maxHaulForce.");
+  }
+  return threshold;
+}
+
 function drawCapstanChain(targetContext, capstan) {
   const barge = getAssignedBarge(capstan);
   if (!barge) {
@@ -753,6 +822,12 @@ function drawCapstanChain(targetContext, capstan) {
 
   const { distance, effectiveChainLength } = ensureChainLength(capstan, barge);
   const slack = Math.max(0, effectiveChainLength - distance);
+  const tension = capstan.chainTension ?? 0;
+  if (!Number.isFinite(tension) || tension < 0) {
+    throw new TypeError("Capstan chainTension must be a non-negative finite number.");
+  }
+  const slipping = (capstan.pawlSlipTimer ?? 0) > 0;
+  const redZone = slipping || tension >= getPawlSlipThreshold(capstan);
   const controlX = (capstan.x + barge.x) / 2;
   const sag = Math.min(42, slack * 0.55);
   const controlY = (capstan.y + barge.y) / 2 + sag;
@@ -783,9 +858,14 @@ function drawCapstanChain(targetContext, capstan) {
   targetContext.beginPath();
   targetContext.moveTo(capstan.x, capstan.y);
   targetContext.quadraticCurveTo(controlX, controlY, barge.x, barge.y);
-  targetContext.strokeStyle = "rgba(64, 53, 39, 0.62)";
-  targetContext.lineWidth = 1.4;
+  targetContext.strokeStyle = redZone ? "rgba(166, 54, 43, 0.88)" : "rgba(64, 53, 39, 0.62)";
+  targetContext.lineWidth = redZone ? 2 : 1.4;
+  if (slipping) {
+    targetContext.shadowColor = "rgba(190, 53, 40, 0.9)";
+    targetContext.shadowBlur = 9;
+  }
   targetContext.stroke();
+  targetContext.shadowBlur = 0;
 
   for (let i = 0; i < linkCount; i += 1) {
     const t = ((i + 0.5 + phase) % linkCount) / linkCount;
@@ -796,8 +876,11 @@ function drawCapstanChain(targetContext, capstan) {
 
     targetContext.beginPath();
     targetContext.ellipse(point.x, point.y, 4.2, 2.2, angle, 0, Math.PI * 2);
-    fillBrass(targetContext, i % 2 === 0 ? "#8f7855" : "#b39a6f");
-    strokeInk(targetContext, "rgba(58, 46, 31, 0.82)", 0.7);
+    fillBrass(
+      targetContext,
+      redZone ? (i % 2 === 0 ? "#a43f34" : "#d16a4e") : (i % 2 === 0 ? "#8f7855" : "#b39a6f")
+    );
+    strokeInk(targetContext, redZone ? "#6d2b24" : "rgba(58, 46, 31, 0.82)", 0.7);
   }
 
   targetContext.restore();
@@ -842,14 +925,57 @@ function adjustChainLength(capstan, amount) {
   setChainMotion(capstan, amount < 0 ? 1 : -1);
 }
 
+function triggerPawlSlip(capstan) {
+  const toothCount = getCapstanToothCount(capstan);
+  const rotation = capstan.rotation ?? 0;
+  if (!Number.isFinite(rotation)) {
+    throw new TypeError("Capstan rotation must be a finite number.");
+  }
+
+  const barge = getAssignedBarge(capstan);
+  if (barge) {
+    const { distance, chainLength, effectiveChainLength } = ensureChainLength(capstan, barge);
+    const takeUpPerTooth = capstan.chainTakeUpPerTooth ?? 5;
+    if (!Number.isFinite(takeUpPerTooth) || takeUpPerTooth <= 0) {
+      throw new TypeError("Capstan chain take-up must be a positive finite number.");
+    }
+    const expansionFactor = effectiveChainLength / chainLength;
+    const extension = Math.max(0, distance - effectiveChainLength);
+    const releaseDistance = Math.max(takeUpPerTooth * 2, extension + takeUpPerTooth * 1.5);
+    capstan.chainLength += releaseDistance / expansionFactor;
+  }
+
+  capstan.rotation = (
+    (rotation - (Math.PI * 4) / toothCount) % (Math.PI * 2) + Math.PI * 2
+  ) % (Math.PI * 2);
+  capstan.chainTension = 0;
+  capstan.pawlSlipTimer = 0.65;
+  setChainMotion(capstan, -1);
+  capstan.chainMotion = Math.max(capstan.chainMotion, 8);
+}
+
 function crankCapstan(capstan) {
   const toothCount = getCapstanToothCount(capstan);
+  const tension = capstan.chainTension ?? 0;
+  const slipTimer = capstan.pawlSlipTimer ?? 0;
+  if (!Number.isFinite(tension) || tension < 0 || !Number.isFinite(slipTimer) || slipTimer < 0) {
+    throw new TypeError("Capstan chain tension and pawl slip timer must be non-negative finite numbers.");
+  }
+  if (slipTimer > 0) {
+    return false;
+  }
+  if (ensurePawlEngaged(capstan) && tension >= getPawlSlipThreshold(capstan)) {
+    triggerPawlSlip(capstan);
+    return false;
+  }
+
   const rotation = capstan.rotation ?? 0;
   if (!Number.isFinite(rotation)) {
     throw new TypeError("Capstan rotation must be a finite number.");
   }
   capstan.rotation = (rotation + (Math.PI * 2) / toothCount) % (Math.PI * 2);
   adjustChainLength(capstan, -1);
+  return true;
 }
 
 function unwindCapstan(capstan) {
@@ -1045,7 +1171,10 @@ function handlePointerMove(event) {
   pointerCrank.accumulatedAngle += angleDelta;
   const ratchetStep = (Math.PI * 2) / getCapstanToothCount(capstan);
   while (pointerCrank.accumulatedAngle >= ratchetStep) {
-    crankCapstan(capstan);
+    if (!crankCapstan(capstan)) {
+      pointerCrank.accumulatedAngle = 0;
+      break;
+    }
     pointerCrank.accumulatedAngle -= ratchetStep;
   }
   while (pointerCrank.accumulatedAngle <= -ratchetStep) {
