@@ -2,6 +2,7 @@ const canvas = document.getElementById("game-canvas");
 const context = canvas.getContext("2d");
 const stepSeconds = 1 / 60;
 const maxFrameSeconds = 0.25;
+const azimuthStepDegrees = 1;
 const chartStyle = Object.freeze({
   sepiaInk: "#5b3e22",
   sepiaMuted: "rgba(91, 62, 34, 0.36)",
@@ -363,6 +364,53 @@ function getActiveCapstan() {
   return gameState.capstans[index];
 }
 
+function handleKeyDown(event) {
+  const key = event.key.toLowerCase();
+  const aimStep = key === "w" || event.key === "ArrowUp"
+    ? -azimuthStepDegrees
+    : key === "s" || event.key === "ArrowDown"
+      ? azimuthStepDegrees
+      : 0;
+  const crank = key === "d" || event.key === "ArrowRight";
+
+  if (aimStep === 0 && !crank) {
+    return;
+  }
+
+  event.preventDefault();
+  if (crank && event.repeat) {
+    return;
+  }
+
+  if (gameState.activecapstanindex === -1 && gameState.capstans.length === 1) {
+    gameState.activecapstanindex = 0;
+  }
+
+  const capstan = getActiveCapstan();
+  if (!capstan) {
+    return;
+  }
+
+  if (aimStep !== 0) {
+    const currentAzimuth = capstan.haulingAzimuth ?? 0;
+    if (!Number.isFinite(currentAzimuth)) {
+      throw new TypeError("Capstan haulingAzimuth must be a finite number.");
+    }
+    capstan.haulingAzimuth = ((currentAzimuth + aimStep) % 360 + 360) % 360;
+    return;
+  }
+
+  const toothCount = capstan.toothCount ?? 16;
+  if (!Number.isInteger(toothCount) || toothCount < 8) {
+    throw new TypeError("Capstan toothCount must be an integer of at least 8.");
+  }
+  const rotation = capstan.rotation ?? 0;
+  if (!Number.isFinite(rotation)) {
+    throw new TypeError("Capstan rotation must be a finite number.");
+  }
+  capstan.rotation = (rotation + (Math.PI * 2) / toothCount) % (Math.PI * 2);
+}
+
 let canvasWidth = 0;
 let canvasHeight = 0;
 let canvasPixelRatio = 0;
@@ -659,15 +707,8 @@ function resizeCanvas() {
   backgroundCanvas = createParchmentBackground(canvasWidth, canvasHeight, pixelRatio);
 }
 
-function update(deltaSeconds) {
-  for (const capstan of gameState.capstans) {
-    const rotationSpeed = capstan.rotationSpeed ?? 0.6;
-    if (!Number.isFinite(rotationSpeed)) {
-      throw new TypeError("Capstan rotationSpeed must be a finite number.");
-    }
-
-    capstan.rotation = ((capstan.rotation ?? 0) + rotationSpeed * deltaSeconds) % (Math.PI * 2);
-  }
+function update() {
+  // Keep the fixed-step simulation hook for game systems.
 }
 
 function render() {
@@ -705,5 +746,6 @@ function frame(timestamp) {
 }
 
 window.addEventListener("resize", resizeCanvas);
+window.addEventListener("keydown", handleKeyDown);
 resizeCanvas();
 window.requestAnimationFrame(frame);
