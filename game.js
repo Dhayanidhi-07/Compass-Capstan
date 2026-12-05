@@ -154,7 +154,27 @@ function drawCapstanPawl(targetContext, radius, engaged) {
   fillBrass(targetContext, chartStyle.sepiaInk);
 }
 
-function drawCapstan(targetContext, capstan) {
+function drawSelectionHalo(targetContext, radius) {
+  targetContext.save();
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 1.48, 0, Math.PI * 2);
+  targetContext.strokeStyle = "rgba(199, 145, 54, 0.9)";
+  targetContext.lineWidth = Math.max(1.5, radius * 0.055);
+  targetContext.shadowColor = "rgba(237, 191, 91, 0.85)";
+  targetContext.shadowBlur = radius * 0.3;
+  targetContext.stroke();
+
+  targetContext.beginPath();
+  targetContext.arc(0, 0, radius * 1.58, 0, Math.PI * 2);
+  targetContext.setLineDash([2, 5]);
+  targetContext.strokeStyle = "rgba(170, 119, 43, 0.6)";
+  targetContext.lineWidth = Math.max(0.7, radius * 0.018);
+  targetContext.shadowBlur = 0;
+  targetContext.stroke();
+  targetContext.restore();
+}
+
+function drawCapstan(targetContext, capstan, selected = false) {
   const { x, y } = capstan;
   const radius = capstan.radius ?? 34;
   const rotation = capstan.rotation ?? 0;
@@ -175,6 +195,10 @@ function drawCapstan(targetContext, capstan) {
 
   targetContext.save();
   targetContext.translate(x, y);
+
+  if (selected) {
+    drawSelectionHalo(targetContext, radius);
+  }
 
   const baseGradient = targetContext.createRadialGradient(
     -radius * 0.35,
@@ -412,6 +436,43 @@ function getActiveCapstan() {
   return gameState.capstans[index];
 }
 
+function selectCapstan(index) {
+  if (!Number.isInteger(index) || index < 0 || index >= gameState.capstans.length) {
+    throw new RangeError("Capstan selection must refer to an existing capstan.");
+  }
+  if (pointerCrank && pointerCrank.capstanIndex !== index) {
+    pointerCrank = null;
+    canvas.style.cursor = "";
+  }
+
+  const capstan = gameState.capstans[index];
+  gameState.activecapstanindex = index;
+  capstan.haulingAzimuth = capstan.haulingAzimuth ?? 0;
+  ensurePawlEngaged(capstan);
+}
+
+function cycleCapstanSelection(direction) {
+  const count = gameState.capstans.length;
+  if (count === 0) {
+    return;
+  }
+
+  let nextIndex;
+  if (gameState.activecapstanindex === -1) {
+    nextIndex = direction > 0 ? 0 : count - 1;
+  } else {
+    if (
+      !Number.isInteger(gameState.activecapstanindex)
+      || gameState.activecapstanindex < 0
+      || gameState.activecapstanindex >= count
+    ) {
+      throw new RangeError("activecapstanindex must refer to an existing capstan or be -1.");
+    }
+    nextIndex = (gameState.activecapstanindex + direction + count) % count;
+  }
+  selectCapstan(nextIndex);
+}
+
 function getCapstanToothCount(capstan) {
   const toothCount = capstan.toothCount ?? 16;
   if (!Number.isInteger(toothCount) || toothCount < 8) {
@@ -443,6 +504,28 @@ function unwindCapstan(capstan) {
 }
 
 function handleKeyDown(event) {
+  if (event.key === "Tab") {
+    if (gameState.capstans.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    if (!event.repeat) {
+      cycleCapstanSelection(event.shiftKey ? -1 : 1);
+    }
+    return;
+  }
+
+  if (event.key >= "1" && event.key <= "9") {
+    const index = Number(event.key) - 1;
+    if (index < gameState.capstans.length) {
+      event.preventDefault();
+      if (!event.repeat) {
+        selectCapstan(index);
+      }
+    }
+    return;
+  }
+
   const key = event.key.toLowerCase();
   const aimStep = key === "w" || event.key === "ArrowUp"
     ? -azimuthStepDegrees
@@ -462,7 +545,7 @@ function handleKeyDown(event) {
   }
 
   if (gameState.activecapstanindex === -1 && gameState.capstans.length === 1) {
-    gameState.activecapstanindex = 0;
+    selectCapstan(0);
   }
 
   const capstan = getActiveCapstan();
@@ -541,8 +624,7 @@ function handlePointerDown(event) {
 
   event.preventDefault();
   const capstan = gameState.capstans[capstanIndex];
-  capstan.haulingAzimuth = capstan.haulingAzimuth ?? 0;
-  ensurePawlEngaged(capstan);
+  selectCapstan(capstanIndex);
   const distance = Math.hypot(position.x - capstan.x, position.y - capstan.y);
   pointerCrank = {
     pointerId: event.pointerId,
@@ -925,11 +1007,15 @@ function render() {
     context.drawImage(backgroundCanvas, 0, 0, canvasWidth, canvasHeight);
   }
 
-  for (const capstan of gameState.capstans) {
-    drawCapstan(context, capstan);
+  const activeCapstan = getActiveCapstan();
+  for (let index = 0; index < gameState.capstans.length; index += 1) {
+    drawCapstan(
+      context,
+      gameState.capstans[index],
+      index === gameState.activecapstanindex
+    );
   }
 
-  const activeCapstan = getActiveCapstan();
   if (activeCapstan) {
     drawBearingIndicator(context, activeCapstan);
   }
