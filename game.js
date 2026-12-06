@@ -30,9 +30,33 @@ const chartStyle = Object.freeze({
   monospaceFont: '"Courier New", monospace',
 });
 
+const bestScoreStorageKey = "compass-capstan-best-score";
+
+function loadBestScore() {
+  try {
+    const raw = window.localStorage.getItem(bestScoreStorageKey);
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveBestScore(value) {
+  try {
+    window.localStorage.setItem(bestScoreStorageKey, String(Math.floor(value)));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
 const gameState = {
-  gamestate: "playing",
+  gamestate: "start",
   currentlevel: 1,
+  score: 0,
+  bestScore: loadBestScore(),
+  levelScoreBreakdown: null,
+  soundMuted: false,
   stormtimer: stormDurationSeconds,
   stormduration: stormDurationSeconds,
   ambienttemp: ambientTemperatureMean,
@@ -97,6 +121,9 @@ function unlockSoundAudio() {
 }
 
 function getPlayableSoundAudioContext() {
+  if (gameState.soundMuted) {
+    return null;
+  }
   return soundAudioContext && soundAudioContext.state !== "closed"
     ? soundAudioContext
     : null;
@@ -1164,6 +1191,8 @@ function tryDockBarge(barge, bargeIndex) {
     barge.angularVelocity = 0;
     barge.forceX = 0;
     barge.forceY = 0;
+    gameState.score += 250;
+    updateScoreHud();
     return true;
   }
   return false;
@@ -1654,6 +1683,30 @@ function drawBearingIndicator(targetContext, capstan) {
   const arcStart = -Math.PI / 2;
   const arcEnd = arcStart + bearingRadians;
 
+  // Draw crisp N, E, S, W cardinal compass markers around the active capstan
+  const cardinalRadius = arcRadius + 15;
+  const cardinals = [
+    { label: "N", angle: -Math.PI / 2, color: "#8f3f2d" },
+    { label: "E", angle: 0, color: chartStyle.sepiaInk },
+    { label: "S", angle: Math.PI / 2, color: chartStyle.sepiaInk },
+    { label: "W", angle: Math.PI, color: chartStyle.sepiaInk },
+  ];
+  for (const cardinal of cardinals) {
+    drawSerifText(
+      targetContext,
+      cardinal.label,
+      x + Math.cos(cardinal.angle) * cardinalRadius,
+      y + Math.sin(cardinal.angle) * cardinalRadius,
+      {
+        size: 10,
+        weight: "bold",
+        color: cardinal.color,
+        align: "center",
+        baseline: "middle",
+      }
+    );
+  }
+
   targetContext.beginPath();
   targetContext.arc(x, y, arcRadius, arcStart, arcEnd);
   strokeInk(targetContext, chartStyle.brass, 1.5);
@@ -2075,15 +2128,43 @@ function unwindCapstan(capstan) {
 }
 
 function handleKeyDown(event) {
+  const lowerKey = event.key.toLowerCase();
+
+  if (lowerKey === "m" && !event.repeat) {
+    event.preventDefault();
+    toggleSoundMute();
+    return;
+  }
+
+  if (gameState.gamestate === "start") {
+    if (!event.repeat && (event.key === "Enter" || event.code === "Space" || event.key === " ")) {
+      event.preventDefault();
+      startGame(gameState.currentlevel);
+    }
+    return;
+  }
+
+  if (
+    (lowerKey === "p" || event.key === "Escape")
+    && !event.repeat
+    && (gameState.gamestate === "playing" || gameState.gamestate === "paused")
+  ) {
+    event.preventDefault();
+    togglePause();
+    return;
+  }
+
+  if (lowerKey === "r" && !event.repeat && gameState.gamestate !== "start") {
+    event.preventDefault();
+    restartLevel();
+    return;
+  }
+
   if (gameState.gamestate !== "playing") {
     if (event.repeat) {
       return;
     }
-    const outcomeKey = event.key.toLowerCase();
-    if (outcomeKey === "r") {
-      event.preventDefault();
-      restartLevel();
-    } else if (outcomeKey === "n" && gameState.gamestate === "chart-cleared") {
+    if (lowerKey === "n" && gameState.gamestate === "chart-cleared") {
       event.preventDefault();
       advanceLevel();
     }
@@ -3239,14 +3320,52 @@ function releasePointerCrank() {
   }
 }
 
+function computeLevelScoreBreakdown() {
+  const basePoints = 1000 * gameState.currentlevel;
+  const timeBonus = Math.round(gameState.stormtimer * 5);
+  const bargeCount = gameState.barges.length;
+  const totalHullRatio = bargeCount > 0
+    ? gameState.barges.reduce((sum, barge) => {
+        const hull = getBargeHullState(barge);
+        return sum + hull.integrity / hull.maxIntegrity;
+      }, 0) / bargeCount
+    : 1;
+  const hullBonus = Math.round(totalHullRatio * 500);
+  const levelTotal = basePoints + timeBonus + hullBonus;
+  return {
+    basePoints,
+    timeBonus,
+    hullBonus,
+    levelTotal,
+  };
+}
+
 function setGameOutcome(outcome) {
   gameState.gamestate = outcome;
   releasePointerCrank();
-  if (outcome === "chart-cleared" || outcome === "campaign-cleared") {
+  stopTouchHold();
+  if (outcome === "chart-cleared") {
+    const breakdown = computeLevelScoreBreakdown();
+    gameState.levelScoreBreakdown = breakdown;
+    gameState.score += breakdown.levelTotal;
+    if (gameState.score > gameState.bestScore) {
+      gameState.bestScore = gameState.score;
+      saveBestScore(gameState.bestScore);
+    }
+    updateScoreHud();
+    playOutcomeChime(true);
+  } else if (outcome === "campaign-cleared") {
+    if (gameState.score > gameState.bestScore) {
+      gameState.bestScore = gameState.score;
+      saveBestScore(gameState.bestScore);
+    }
+    updateScoreHud();
     playOutcomeChime(true);
   } else if (outcome === "route-blocked" || outcome === "hull-breached") {
+    gameState.levelScoreBreakdown = null;
     playOutcomeChime(false);
   }
+  syncOverlayUI();
 }
 
 function captureLevelSnapshot() {
@@ -3276,7 +3395,31 @@ function restoreLevelSnapshot() {
   gameState.capstans = levelSnapshot.capstans.map((capstan) => ({ ...capstan }));
   gameState.barges = levelSnapshot.barges.map((barge) => ({ ...barge }));
   gameState.currentzones = levelSnapshot.currentzones.map((zone) => ({ ...zone }));
-  gameState.activecapstanindex = -1;
+  gameState.activecapstanindex = gameState.capstans.length > 0 ? 0 : -1;
+}
+
+function loadLevel(levelNumber) {
+  const clampedLevel = Math.max(1, Math.min(maximumCampaignLevel, levelNumber));
+  gameState.currentlevel = clampedLevel;
+  gameState.capstans = [];
+  gameState.barges = [];
+  gameState.shoals = [];
+  gameState.currentzones = [];
+  gameState.moorings = [];
+  gameState.levelScoreBreakdown = null;
+  levelSnapshot = null;
+
+  if (clampedLevel === 1) {
+    initializeCalmSoundingsLevel();
+  } else if (clampedLevel === 2) {
+    initializeCrossCurrentStraitLevel();
+  } else if (clampedLevel === 3) {
+    initializeSplitReefChannelsLevel();
+  } else if (clampedLevel === 4) {
+    initializeTidalEddyRelayLevel();
+  } else {
+    initializeMagneticMaelstromLevel();
+  }
 }
 
 function beginCurrentLevel() {
@@ -3284,37 +3427,81 @@ function beginCurrentLevel() {
   gameState.stormtimer = gameState.stormduration;
   gameState.ambienttemp = ambientTemperatureMean;
   gameState.ambienttemperaturephase = 0;
-  gameState.activecapstanindex = -1;
+  gameState.activecapstanindex = gameState.capstans.length > 0 ? 0 : -1;
+  gameState.levelScoreBreakdown = null;
   stormJitterTime = 0;
   currentStreamlineTime = 0;
   accumulator = 0;
   gameState.particles.length = 0;
   pendingCrankInputs.length = 0;
   crankInputCooldown = 0;
+  syncOverlayUI();
+}
+
+function startGame(levelNumber = 1) {
+  unlockSoundAudio();
+  gameState.score = 0;
+  loadLevel(levelNumber);
+  beginCurrentLevel();
+  captureLevelSnapshot();
+  updateScoreHud();
 }
 
 function restartLevel() {
+  unlockSoundAudio();
   releasePointerCrank();
-  restoreLevelSnapshot();
+  stopTouchHold();
+  loadLevel(gameState.currentlevel);
   beginCurrentLevel();
   captureLevelSnapshot();
+  updateScoreHud();
+}
+
+function pauseGame() {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+  gameState.gamestate = "paused";
+  releasePointerCrank();
+  stopTouchHold();
+  syncOverlayUI();
+}
+
+function resumeGame() {
+  if (gameState.gamestate !== "paused") {
+    return;
+  }
+  unlockSoundAudio();
+  gameState.gamestate = "playing";
+  syncOverlayUI();
+}
+
+function togglePause() {
+  if (gameState.gamestate === "playing") {
+    pauseGame();
+  } else if (gameState.gamestate === "paused") {
+    resumeGame();
+  }
+}
+
+function goToMainMenu() {
+  releasePointerCrank();
+  stopTouchHold();
+  loadLevel(1);
+  gameState.gamestate = "start";
+  syncOverlayUI();
 }
 
 function advanceLevel() {
   if (gameState.gamestate !== "chart-cleared") {
     return;
   }
-  restoreLevelSnapshot();
+  unlockSoundAudio();
   if (gameState.currentlevel >= maximumCampaignLevel) {
     setGameOutcome("campaign-cleared");
     return;
   }
-  gameState.currentlevel += 1;
-  levelSnapshot = null;
-  initializeCrossCurrentStraitLevel();
-  initializeSplitReefChannelsLevel();
-  initializeTidalEddyRelayLevel();
-  initializeMagneticMaelstromLevel();
+  loadLevel(gameState.currentlevel + 1);
   beginCurrentLevel();
   captureLevelSnapshot();
 }
@@ -3610,11 +3797,11 @@ function drawStarterTutorial(targetContext) {
 
   const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
   const timerX = Math.max(12, canvasWidth - timerWidth - 16);
-  const narrowChart = canvasWidth < 420;
+  const narrowChart = canvasWidth <= 640;
   const panelX = 16;
-  const panelY = narrowChart ? 60 : 16;
+  const panelY = narrowChart ? 104 : 16;
   const panelWidth = narrowChart
-    ? Math.max(0, canvasWidth - 32)
+    ? Math.max(0, Math.min(220, canvasWidth - 32))
     : Math.max(0, Math.min(168, timerX - 24));
   if (panelWidth >= 64) {
     targetContext.save();
@@ -3709,11 +3896,11 @@ function drawCrossCurrentTutorial(targetContext) {
 
   const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
   const timerX = Math.max(12, canvasWidth - timerWidth - 16);
-  const narrowChart = canvasWidth < 420;
+  const narrowChart = canvasWidth <= 640;
   const panelX = 16;
-  const panelY = narrowChart ? 60 : 16;
+  const panelY = narrowChart ? 104 : 16;
   const panelWidth = narrowChart
-    ? Math.max(0, canvasWidth - 32)
+    ? Math.max(0, Math.min(220, canvasWidth - 32))
     : Math.max(0, Math.min(168, timerX - 24));
   if (panelWidth < 64) {
     return;
@@ -3765,11 +3952,11 @@ function drawSplitReefTutorial(targetContext) {
 
   const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
   const timerX = Math.max(12, canvasWidth - timerWidth - 16);
-  const narrowChart = canvasWidth < 420;
+  const narrowChart = canvasWidth <= 640;
   const panelX = 16;
-  const panelY = narrowChart ? 60 : 16;
+  const panelY = narrowChart ? 104 : 16;
   const panelWidth = narrowChart
-    ? Math.max(0, canvasWidth - 32)
+    ? Math.max(0, Math.min(220, canvasWidth - 32))
     : Math.max(0, Math.min(168, timerX - 24));
   if (panelWidth < 64) {
     return;
@@ -3839,11 +4026,11 @@ function drawTidalEddyTutorial(targetContext) {
 
   const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
   const timerX = Math.max(12, canvasWidth - timerWidth - 16);
-  const narrowChart = canvasWidth < 420;
+  const narrowChart = canvasWidth <= 640;
   const panelX = 16;
-  const panelY = narrowChart ? 60 : 16;
+  const panelY = narrowChart ? 104 : 16;
   const panelWidth = narrowChart
-    ? Math.max(0, canvasWidth - 32)
+    ? Math.max(0, Math.min(220, canvasWidth - 32))
     : Math.max(0, Math.min(168, timerX - 24));
   if (panelWidth < 64) {
     return;
@@ -3918,11 +4105,11 @@ function drawMagneticMaelstromTutorial(targetContext) {
 
   const timerWidth = Math.min(112, Math.max(84, canvasWidth - 24));
   const timerX = Math.max(12, canvasWidth - timerWidth - 16);
-  const narrowChart = canvasWidth < 420;
+  const narrowChart = canvasWidth <= 640;
   const panelX = 16;
-  const panelY = narrowChart ? 60 : 16;
+  const panelY = narrowChart ? 104 : 16;
   const panelWidth = narrowChart
-    ? Math.max(0, canvasWidth - 32)
+    ? Math.max(0, Math.min(220, canvasWidth - 32))
     : Math.max(0, Math.min(168, timerX - 24));
   if (panelWidth < 64) {
     return;
@@ -4174,9 +4361,6 @@ function render() {
     drawTidalEddyTutorial(context);
     drawMagneticMaelstromTutorial(context);
   }
-  if (gameState.gamestate !== "playing") {
-    drawGameOutcomeOverlay(context);
-  }
 }
 
 function frame(timestamp) {
@@ -4197,13 +4381,310 @@ function frame(timestamp) {
   window.requestAnimationFrame(frame);
 }
 
-window.addEventListener("resize", resizeCanvas);
+const uiElements = {
+  hudBar: document.getElementById("hud-bar"),
+  hudScoreValue: document.getElementById("hud-score-value"),
+  btnSound: document.getElementById("btn-sound"),
+  btnPause: document.getElementById("btn-pause"),
+  btnRestart: document.getElementById("btn-restart"),
+  touchControls: document.getElementById("touch-controls"),
+  btnAimCcw: document.getElementById("btn-aim-ccw"),
+  btnAimCw: document.getElementById("btn-aim-cw"),
+  btnRig: document.getElementById("btn-rig"),
+  btnPawl: document.getElementById("btn-pawl"),
+  btnCrank: document.getElementById("btn-crank"),
+  screenOverlay: document.getElementById("screen-overlay"),
+  overlayKicker: document.getElementById("overlay-kicker"),
+  overlayTitle: document.getElementById("overlay-title"),
+  startCompassBadge: document.getElementById("start-compass-badge"),
+  overlaySubtitle: document.getElementById("overlay-subtitle"),
+  startInstructions: document.getElementById("start-instructions"),
+  scoreBreakdown: document.getElementById("score-breakdown"),
+  levelPicker: document.getElementById("level-picker"),
+  levelPickerButtons: document.getElementById("level-picker-buttons"),
+  btnPlay: document.getElementById("btn-play"),
+  btnResume: document.getElementById("btn-resume"),
+  btnNextLevel: document.getElementById("btn-next-level"),
+  btnOverlayRestart: document.getElementById("btn-overlay-restart"),
+  btnMainMenu: document.getElementById("btn-main-menu"),
+};
+
+let touchHoldIntervalId = null;
+let selectedStartLevel = 1;
+
+function stopTouchHold() {
+  if (touchHoldIntervalId !== null) {
+    window.clearInterval(touchHoldIntervalId);
+    touchHoldIntervalId = null;
+  }
+  uiElements.btnAimCcw?.classList.remove("active");
+  uiElements.btnAimCw?.classList.remove("active");
+  uiElements.btnCrank?.classList.remove("active");
+}
+
+function updateScoreHud() {
+  if (uiElements.hudScoreValue) {
+    uiElements.hudScoreValue.textContent = String(gameState.score).padStart(4, "0");
+  }
+}
+
+function toggleSoundMute() {
+  gameState.soundMuted = !gameState.soundMuted;
+  if (!gameState.soundMuted) {
+    unlockSoundAudio();
+  }
+  if (uiElements.btnSound) {
+    uiElements.btnSound.textContent = gameState.soundMuted ? "SFX OFF" : "SFX ON";
+    uiElements.btnSound.classList.toggle("muted", gameState.soundMuted);
+  }
+}
+
+function ensureActiveCapstanForControl() {
+  if (gameState.activecapstanindex === -1 && gameState.capstans.length > 0) {
+    selectCapstan(0);
+  }
+  return getActiveCapstan();
+}
+
+function aimActiveCapstan(deltaDegrees) {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+  unlockSoundAudio();
+  const capstan = ensureActiveCapstanForControl();
+  if (!capstan) {
+    return;
+  }
+  const currentAzimuth = capstan.haulingAzimuth ?? 0;
+  capstan.haulingAzimuth = ((currentAzimuth + deltaDegrees) % 360 + 360) % 360;
+}
+
+function crankActiveCapstanOnce() {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+  unlockSoundAudio();
+  const capstan = ensureActiveCapstanForControl();
+  if (!capstan) {
+    return;
+  }
+  ensurePawlEngaged(capstan);
+  queueCrankInput(gameState.activecapstanindex);
+}
+
+function toggleActivePawl() {
+  if (gameState.gamestate !== "playing") {
+    return;
+  }
+  unlockSoundAudio();
+  const capstan = ensureActiveCapstanForControl();
+  if (!capstan) {
+    return;
+  }
+  ensurePawlEngaged(capstan);
+  capstan.pawlEngaged = !capstan.pawlEngaged;
+  playPawlClank(capstan.pawlEngaged);
+  if (pointerCrank && pointerCrank.capstanIndex === gameState.activecapstanindex) {
+    pointerCrank.accumulatedAngle = 0;
+  }
+}
+
+function renderLevelPicker() {
+  const container = uiElements.levelPickerButtons;
+  if (!container) {
+    return;
+  }
+  container.innerHTML = "";
+  for (let level = 1; level <= maximumCampaignLevel; level += 1) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `level-chip${level === selectedStartLevel ? " selected" : ""}`;
+    btn.textContent = String(level);
+    btn.setAttribute("aria-label", `Select Chart ${level}`);
+    btn.addEventListener("click", () => {
+      selectedStartLevel = level;
+      loadLevel(level);
+      renderLevelPicker();
+    });
+    container.appendChild(btn);
+  }
+}
+
+function formatScoreBreakdownHtml(breakdown, totalScore, bestScore) {
+  const rows = [];
+  if (breakdown) {
+    rows.push(`<div class="score-row"><span>Chart Clear Bonus</span><span>+${breakdown.basePoints}</span></div>`);
+    rows.push(`<div class="score-row"><span>Time Remaining Bonus</span><span>+${breakdown.timeBonus}</span></div>`);
+    rows.push(`<div class="score-row"><span>Hull Integrity Bonus</span><span>+${breakdown.hullBonus}</span></div>`);
+  }
+  rows.push(`<div class="score-row total"><span>Total Score</span><span>${totalScore}</span></div>`);
+  rows.push(`<div class="score-row"><span>Best Score</span><span>${bestScore}</span></div>`);
+  return rows.join("");
+}
+
+function syncOverlayUI() {
+  const state = gameState.gamestate;
+  const isPlaying = state === "playing";
+
+  if (uiElements.hudBar) {
+    uiElements.hudBar.classList.toggle("hidden", state === "start");
+  }
+  if (uiElements.touchControls) {
+    uiElements.touchControls.classList.toggle("hidden", !isPlaying);
+  }
+  if (uiElements.btnRig) {
+    uiElements.btnRig.classList.toggle("hidden", gameState.capstans.length <= 1);
+  }
+  if (uiElements.btnPause) {
+    uiElements.btnPause.textContent = state === "paused" ? "RESUME" : "PAUSE";
+  }
+  if (!uiElements.screenOverlay) {
+    return;
+  }
+
+  uiElements.screenOverlay.classList.toggle("hidden", isPlaying);
+  if (isPlaying) {
+    return;
+  }
+
+  uiElements.overlayTitle?.classList.remove("victory", "defeat");
+  uiElements.startCompassBadge?.classList.add("hidden");
+  uiElements.startInstructions?.classList.add("hidden");
+  uiElements.scoreBreakdown?.classList.add("hidden");
+  uiElements.levelPicker?.classList.add("hidden");
+  uiElements.btnPlay?.classList.add("hidden");
+  uiElements.btnResume?.classList.add("hidden");
+  uiElements.btnNextLevel?.classList.add("hidden");
+  uiElements.btnOverlayRestart?.classList.add("hidden");
+  uiElements.btnMainMenu?.classList.add("hidden");
+
+  if (state === "start") {
+    uiElements.overlayKicker.textContent = "NAUTICAL NAVIGATION PUZZLE";
+    uiElements.overlayTitle.textContent = "COMPASS CAPSTAN";
+    uiElements.overlaySubtitle.textContent = "Rotate the compass bearing and crank the capstan to guide your barge safely past shoals and currents into the berth.";
+    uiElements.startCompassBadge?.classList.remove("hidden");
+    uiElements.startInstructions?.classList.remove("hidden");
+    uiElements.levelPicker?.classList.remove("hidden");
+    uiElements.btnPlay?.classList.remove("hidden");
+    renderLevelPicker();
+    return;
+  }
+
+  if (state === "paused") {
+    uiElements.overlayKicker.textContent = `CHART ${String(gameState.currentlevel).padStart(2, "0")}`;
+    uiElements.overlayTitle.textContent = "VOYAGE PAUSED";
+    uiElements.overlaySubtitle.textContent = "Hold fast on the capstan. Resume when ready to continue your course.";
+    uiElements.scoreBreakdown.innerHTML = formatScoreBreakdownHtml(null, gameState.score, gameState.bestScore);
+    uiElements.scoreBreakdown?.classList.remove("hidden");
+    uiElements.btnResume?.classList.remove("hidden");
+    uiElements.btnOverlayRestart?.classList.remove("hidden");
+    uiElements.btnMainMenu?.classList.remove("hidden");
+    return;
+  }
+
+  if (state === "chart-cleared") {
+    uiElements.overlayKicker.textContent = `CHART ${String(gameState.currentlevel).padStart(2, "0")}`;
+    uiElements.overlayTitle.textContent = "CHART CLEARED";
+    uiElements.overlayTitle.classList.add("victory");
+    uiElements.overlaySubtitle.textContent = "All barges safely moored inside the harbor berth.";
+    uiElements.scoreBreakdown.innerHTML = formatScoreBreakdownHtml(
+      gameState.levelScoreBreakdown,
+      gameState.score,
+      gameState.bestScore
+    );
+    uiElements.scoreBreakdown?.classList.remove("hidden");
+    if (uiElements.btnNextLevel) {
+      uiElements.btnNextLevel.textContent = gameState.currentlevel < maximumCampaignLevel
+        ? "NEXT LEVEL"
+        : "COMPLETE VOYAGE";
+      uiElements.btnNextLevel.classList.remove("hidden");
+    }
+    uiElements.btnOverlayRestart?.classList.remove("hidden");
+    uiElements.btnMainMenu?.classList.remove("hidden");
+    return;
+  }
+
+  if (state === "campaign-cleared") {
+    uiElements.overlayKicker.textContent = "VOYAGE COMPLETE";
+    uiElements.overlayTitle.textContent = "ALL CHARTS CLEARED";
+    uiElements.overlayTitle.classList.add("victory");
+    uiElements.overlaySubtitle.textContent = "You mastered every current, shoal, and magnetic storm across all 5 charts.";
+    uiElements.scoreBreakdown.innerHTML = formatScoreBreakdownHtml(null, gameState.score, gameState.bestScore);
+    uiElements.scoreBreakdown?.classList.remove("hidden");
+    uiElements.btnOverlayRestart?.classList.remove("hidden");
+    uiElements.btnMainMenu?.classList.remove("hidden");
+    return;
+  }
+
+  // Defeat outcomes: hull-breached or route-blocked
+  uiElements.overlayKicker.textContent = `CHART ${String(gameState.currentlevel).padStart(2, "0")}`;
+  uiElements.overlayTitle.textContent = state === "hull-breached" ? "HULL BREACHED" : "STORM FRONT ARRIVED";
+  uiElements.overlayTitle.classList.add("defeat");
+  uiElements.overlaySubtitle.textContent = state === "hull-breached"
+    ? "A barge struck a shoal too hard and foundered."
+    : "Time expired before the barge reached the safe berth.";
+  uiElements.scoreBreakdown.innerHTML = formatScoreBreakdownHtml(null, gameState.score, gameState.bestScore);
+  uiElements.scoreBreakdown?.classList.remove("hidden");
+  uiElements.btnOverlayRestart?.classList.remove("hidden");
+  uiElements.btnMainMenu?.classList.remove("hidden");
+}
+
+function bindHoldButton(button, action, intervalMs) {
+  if (!button) {
+    return;
+  }
+  const startHold = (event) => {
+    event.preventDefault();
+    stopTouchHold();
+    button.classList.add("active");
+    action();
+    touchHoldIntervalId = window.setInterval(action, intervalMs);
+  };
+  button.addEventListener("pointerdown", startHold);
+  button.addEventListener("pointerup", stopTouchHold);
+  button.addEventListener("pointercancel", stopTouchHold);
+  button.addEventListener("pointerleave", stopTouchHold);
+}
+
+function setupUIControls() {
+  uiElements.btnSound?.addEventListener("click", toggleSoundMute);
+  uiElements.btnPause?.addEventListener("click", togglePause);
+  uiElements.btnRestart?.addEventListener("click", restartLevel);
+
+  uiElements.btnPlay?.addEventListener("click", () => startGame(selectedStartLevel));
+  uiElements.btnResume?.addEventListener("click", resumeGame);
+  uiElements.btnNextLevel?.addEventListener("click", advanceLevel);
+  uiElements.btnOverlayRestart?.addEventListener("click", restartLevel);
+  uiElements.btnMainMenu?.addEventListener("click", goToMainMenu);
+
+  bindHoldButton(uiElements.btnAimCcw, () => aimActiveCapstan(-azimuthStepDegrees * 2), 45);
+  bindHoldButton(uiElements.btnAimCw, () => aimActiveCapstan(azimuthStepDegrees * 2), 45);
+  bindHoldButton(uiElements.btnCrank, crankActiveCapstanOnce, 55);
+
+  uiElements.btnPawl?.addEventListener("click", toggleActivePawl);
+  uiElements.btnRig?.addEventListener("click", () => {
+    if (gameState.gamestate === "playing" && gameState.capstans.length > 1) {
+      cycleCapstanSelection(1);
+    }
+  });
+}
+
+window.addEventListener("resize", () => {
+  resizeCanvas();
+  if (gameState.gamestate === "start") {
+    loadLevel(selectedStartLevel);
+  }
+});
 window.addEventListener("keydown", handleKeyDown);
+window.addEventListener("blur", stopTouchHold);
 canvas.addEventListener("pointerdown", handlePointerDown);
 canvas.addEventListener("pointermove", handlePointerMove);
 canvas.addEventListener("pointerup", endPointerCrank);
 canvas.addEventListener("pointercancel", endPointerCrank);
 canvas.addEventListener("lostpointercapture", endPointerCrank);
 resizeCanvas();
-initializeCalmSoundingsLevel();
+loadLevel(1);
+setupUIControls();
+updateScoreHud();
+syncOverlayUI();
 window.requestAnimationFrame(frame);

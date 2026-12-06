@@ -2,14 +2,95 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Canvas Game</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>Compass Capstan</title>
     <link rel="stylesheet" href="style.css">
     <script src="game.js" defer></script>
   </head>
   <body>
     <main class="game-shell">
-      <canvas id="game-canvas" aria-label="Game area"></canvas>
+      <canvas id="game-canvas" aria-label="Compass Capstan nautical puzzle canvas"></canvas>
+
+      <header id="hud-bar" class="hud-bar" aria-label="Game controls and score">
+        <div class="hud-pill hud-score-pill" aria-live="polite">
+          <span class="hud-label">SCORE</span>
+          <span id="hud-score-value" class="hud-value">0000</span>
+        </div>
+        <div class="hud-actions">
+          <button id="btn-sound" class="hud-btn" type="button" aria-label="Toggle sound effects" title="Toggle Sound (M)">
+            SFX ON
+          </button>
+          <button id="btn-pause" class="hud-btn" type="button" aria-label="Pause game" title="Pause (P)">
+            PAUSE
+          </button>
+          <button id="btn-restart" class="hud-btn" type="button" aria-label="Restart level" title="Restart (R)">
+            RESTART
+          </button>
+        </div>
+      </header>
+
+      <section id="touch-controls" class="touch-controls" aria-label="Capstan navigation controls">
+        <div class="touch-group">
+          <button id="btn-aim-ccw" class="ctrl-btn" type="button" aria-label="Rotate compass counter-clockwise">
+            AIM -
+          </button>
+          <button id="btn-aim-cw" class="ctrl-btn" type="button" aria-label="Rotate compass clockwise">
+            AIM +
+          </button>
+        </div>
+        <div class="touch-group">
+          <button id="btn-rig" class="ctrl-btn ctrl-btn-secondary hidden" type="button" aria-label="Switch active capstan">
+            RIG
+          </button>
+          <button id="btn-pawl" class="ctrl-btn ctrl-btn-secondary" type="button" aria-label="Toggle capstan pawl lock">
+            PAWL
+          </button>
+          <button id="btn-crank" class="ctrl-btn ctrl-btn-primary" type="button" aria-label="Crank capstan to haul barge">
+            CRANK
+          </button>
+        </div>
+      </section>
+
+      <section id="screen-overlay" class="screen-overlay" role="dialog" aria-modal="true" aria-labelledby="overlay-title">
+        <div class="overlay-card">
+          <div id="overlay-kicker" class="overlay-kicker">NAUTICAL NAVIGATION PUZZLE</div>
+          <h1 id="overlay-title" class="overlay-title">COMPASS CAPSTAN</h1>
+
+          <div id="start-compass-badge" class="compass-badge" aria-hidden="true">
+            <span class="compass-dir compass-n">N</span>
+            <span class="compass-dir compass-e">E</span>
+            <span class="compass-dir compass-s">S</span>
+            <span class="compass-dir compass-w">W</span>
+            <div class="compass-needle"></div>
+          </div>
+
+          <p id="overlay-subtitle" class="overlay-subtitle">
+            Rotate the compass bearing and crank the capstan to guide your barge safely past shoals and currents into the berth.
+          </p>
+
+          <div id="start-instructions" class="instructions-box">
+            <div class="inst-row"><span class="inst-key">W / S or ↑ / ↓</span><span>Aim compass bearing (N/E/S/W)</span></div>
+            <div class="inst-row"><span class="inst-key">D / → or Drag</span><span>Crank capstan to haul the barge</span></div>
+            <div class="inst-row"><span class="inst-key">SPACE</span><span>Lock / release ratchet pawl</span></div>
+            <div class="inst-row"><span class="inst-key">TOUCH</span><span>Use on-screen AIM, CRANK &amp; PAWL</span></div>
+          </div>
+
+          <div id="score-breakdown" class="score-breakdown hidden"></div>
+
+          <div id="level-picker" class="level-picker">
+            <span class="level-picker-label">SELECT CHART</span>
+            <div id="level-picker-buttons" class="level-picker-buttons"></div>
+          </div>
+
+          <div id="overlay-actions" class="overlay-actions">
+            <button id="btn-play" class="primary-btn" type="button">PLAY</button>
+            <button id="btn-resume" class="primary-btn hidden" type="button">RESUME</button>
+            <button id="btn-next-level" class="primary-btn hidden" type="button">NEXT LEVEL</button>
+            <button id="btn-overlay-restart" class="secondary-btn hidden" type="button">RESTART</button>
+            <button id="btn-main-menu" class="secondary-btn hidden" type="button">MAIN MENU</button>
+          </div>
+        </div>
+      </section>
     </main>
   </body>
 </html>
