@@ -31,6 +31,7 @@ const chartStyle = Object.freeze({
 });
 
 const bestScoreStorageKey = "compass-capstan-best-score";
+const progressStorageKey = "compass-capstan-progress";
 
 function loadBestScore() {
   try {
@@ -50,9 +51,43 @@ function saveBestScore(value) {
   }
 }
 
+function loadProgress() {
+  try {
+    const raw = window.localStorage.getItem(progressStorageKey);
+    if (!raw) {
+      return { highestUnlockedLevel: 1, completedLevels: [] };
+    }
+    const parsed = JSON.parse(raw);
+    const highest = Number.isInteger(parsed?.highestUnlockedLevel)
+      ? Math.max(1, Math.min(maximumCampaignLevel, parsed.highestUnlockedLevel))
+      : 1;
+    const completed = Array.isArray(parsed?.completedLevels)
+      ? parsed.completedLevels.filter((lvl) => Number.isInteger(lvl) && lvl >= 1 && lvl <= maximumCampaignLevel)
+      : [];
+    return { highestUnlockedLevel: highest, completedLevels: completed };
+  } catch {
+    return { highestUnlockedLevel: 1, completedLevels: [] };
+  }
+}
+
+function saveProgress(highestUnlockedLevel, completedLevels) {
+  try {
+    window.localStorage.setItem(
+      progressStorageKey,
+      JSON.stringify({ highestUnlockedLevel, completedLevels })
+    );
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+const initialProgress = loadProgress();
+
 const gameState = {
   gamestate: "start",
   currentlevel: 1,
+  highestUnlockedLevel: initialProgress.highestUnlockedLevel,
+  completedLevels: initialProgress.completedLevels,
   score: 0,
   bestScore: loadBestScore(),
   levelScoreBreakdown: null,
@@ -67,6 +102,9 @@ const gameState = {
   barges: [],
   shoals: [],
   currentzones: [],
+  movingObstacles: [],
+  rotatingBarriers: [],
+  dangerZones: [],
   moorings: [],
   particles: [],
 };
@@ -219,6 +257,46 @@ function playOutcomeChime(victory) {
       victory ? "sine" : "triangle"
     );
   }
+}
+
+let dangerPulseCooldown = 0;
+let hazardImpactCooldown = 0;
+
+function playHazardImpact() {
+  if (hazardImpactCooldown > 0) {
+    return;
+  }
+  const audio = getPlayableSoundAudioContext();
+  if (!audio) {
+    return;
+  }
+  hazardImpactCooldown = 0.28;
+  const now = audio.currentTime;
+  scheduleSoundNoise(audio, now, 0.14, 240, 0.11, "lowpass");
+  scheduleSoundTone(audio, 130, 58, now, 0.18, 0.09, "sawtooth");
+}
+
+function playDangerZonePulse() {
+  if (dangerPulseCooldown > 0) {
+    return;
+  }
+  const audio = getPlayableSoundAudioContext();
+  if (!audio) {
+    return;
+  }
+  dangerPulseCooldown = 0.55;
+  const now = audio.currentTime;
+  scheduleSoundTone(audio, 220, 165, now, 0.22, 0.05, "triangle");
+}
+
+function playLevelIntroChime() {
+  const audio = getPlayableSoundAudioContext();
+  if (!audio) {
+    return;
+  }
+  const now = audio.currentTime;
+  scheduleSoundTone(audio, 392, 392, now, 0.16, 0.06, "sine");
+  scheduleSoundTone(audio, 523.25, 523.25, now + 0.1, 0.24, 0.07, "sine");
 }
 
 function getCapstanSoundState(capstan) {
@@ -1108,6 +1186,292 @@ function resolveBargeShoalCollisions(barge) {
   return collided;
 }
 
+function updateMovingObstacles(deltaSeconds) {
+  for (const obstacle of gameState.movingObstacles) {
+    obstacle.phase = ((obstacle.phase ?? 0) + (obstacle.speed ?? 0.9) * deltaSeconds) % (Math.PI * 2);
+    const t = (1 - Math.cos(obstacle.phase)) * 0.5;
+    obstacle.x = obstacle.startX + (obstacle.endX - obstacle.startX) * t;
+    obstacle.y = obstacle.startY + (obstacle.endY - obstacle.startY) * t;
+  }
+}
+
+function resolveBargeMovingObstacleCollisions(barge) {
+  if (isBargeDocked(barge) || gameState.movingObstacles.length === 0) {
+    return false;
+  }
+  const bargeRadius = barge.collisionRadius ?? (barge.beam ?? 42) / 2;
+  const restitution = 0.5;
+  let collided = false;
+
+  for (const obstacle of gameState.movingObstacles) {
+    const dx = barge.x - obstacle.x;
+    const dy = barge.y - obstacle.y;
+    const minDist = bargeRadius + obstacle.radius;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= minDist) {
+      continue;
+    }
+
+    collided = true;
+    const nx = dist > 0.0001 ? dx / dist : 1;
+    const ny = dist > 0.0001 ? dy / dist : 0;
+    const penetration = minDist - dist;
+    barge.x += nx * (penetration + 0.5);
+    barge.y += ny * (penetration + 0.5);
+
+    const inwardSpeed = barge.vx * nx + barge.vy * ny;
+    if (inwardSpeed < 0) {
+      const impactSpeed = -inwardSpeed;
+      barge.vx -= (1 + restitution) * inwardSpeed * nx;
+      barge.vy -= (1 + restitution) * inwardSpeed * ny;
+      const hull = getBargeHullState(barge);
+      barge.hullIntegrity = Math.max(0, hull.integrity - Math.max(6, impactSpeed * 2.4));
+      playHazardImpact();
+    } else {
+      barge.vx += nx * 8;
+      barge.vy += ny * 8;
+      const hull = getBargeHullState(barge);
+      barge.hullIntegrity = Math.max(0, hull.integrity - 4);
+      playHazardImpact();
+    }
+  }
+  return collided;
+}
+
+function drawMovingObstacles(targetContext) {
+  for (const obstacle of gameState.movingObstacles) {
+    targetContext.save();
+    drawProjectionLine(
+      targetContext,
+      obstacle.startX,
+      obstacle.startY,
+      obstacle.endX,
+      obstacle.endY,
+      { color: "rgba(143, 63, 45, 0.34)", width: 1.1, dash: [4, 6] }
+    );
+
+    const pulse = 0.5 + 0.5 * Math.sin((obstacle.phase ?? 0) * 3);
+    targetContext.beginPath();
+    targetContext.arc(obstacle.x, obstacle.y, obstacle.radius + 4 + pulse * 4, 0, Math.PI * 2);
+    strokeInk(targetContext, "rgba(143, 63, 45, 0.28)", 1);
+
+    targetContext.beginPath();
+    targetContext.arc(obstacle.x, obstacle.y, obstacle.radius, 0, Math.PI * 2);
+    fillBrass(targetContext, "#8f3f2d");
+    strokeInk(targetContext, "#462319", 1.8);
+
+    targetContext.beginPath();
+    targetContext.arc(obstacle.x, obstacle.y, obstacle.radius * 0.58, 0, Math.PI * 2);
+    fillBrass(targetContext, "#d49a4a");
+    strokeInk(targetContext, "#462319", 1);
+
+    const rot = (obstacle.phase ?? 0) * 2;
+    for (let i = 0; i < 4; i += 1) {
+      const a = rot + (i * Math.PI) / 2;
+      targetContext.beginPath();
+      targetContext.moveTo(obstacle.x, obstacle.y);
+      targetContext.lineTo(
+        obstacle.x + Math.cos(a) * obstacle.radius * 0.9,
+        obstacle.y + Math.sin(a) * obstacle.radius * 0.9
+      );
+      strokeInk(targetContext, "#462319", 1.2);
+    }
+
+    if (obstacle.label) {
+      drawMonospaceText(targetContext, obstacle.label, obstacle.x, obstacle.y - obstacle.radius - 10, {
+        size: 6.5,
+        weight: "bold",
+        color: "#7a3022",
+        align: "center",
+        baseline: "middle",
+      });
+    }
+    targetContext.restore();
+  }
+}
+
+function updateRotatingBarriers(deltaSeconds) {
+  for (const barrier of gameState.rotatingBarriers) {
+    barrier.angle = ((barrier.angle ?? 0) + (barrier.angularVelocity ?? 0.5) * deltaSeconds) % (Math.PI * 2);
+  }
+}
+
+function resolveBargeRotatingBarrierCollisions(barge) {
+  if (isBargeDocked(barge) || gameState.rotatingBarriers.length === 0) {
+    return false;
+  }
+  const bargeRadius = barge.collisionRadius ?? (barge.beam ?? 42) / 2;
+  const restitution = 0.52;
+  let collided = false;
+
+  for (const barrier of gameState.rotatingBarriers) {
+    const halfLen = barrier.length / 2;
+    const cosA = Math.cos(barrier.angle);
+    const sinA = Math.sin(barrier.angle);
+    const x1 = barrier.x - cosA * halfLen;
+    const y1 = barrier.y - sinA * halfLen;
+    const x2 = barrier.x + cosA * halfLen;
+    const y2 = barrier.y + sinA * halfLen;
+
+    const segDx = x2 - x1;
+    const segDy = y2 - y1;
+    const segLenSq = segDx * segDx + segDy * segDy;
+    const t = segLenSq > 0
+      ? Math.max(0, Math.min(1, ((barge.x - x1) * segDx + (barge.y - y1) * segDy) / segLenSq))
+      : 0;
+    const closestX = x1 + t * segDx;
+    const closestY = y1 + t * segDy;
+    const dx = barge.x - closestX;
+    const dy = barge.y - closestY;
+    const dist = Math.hypot(dx, dy);
+    const minDist = bargeRadius + barrier.thickness / 2;
+
+    if (dist >= minDist) {
+      continue;
+    }
+
+    collided = true;
+    const nx = dist > 0.0001 ? dx / dist : -sinA;
+    const ny = dist > 0.0001 ? dy / dist : cosA;
+    const penetration = minDist - dist;
+    barge.x += nx * (penetration + 0.6);
+    barge.y += ny * (penetration + 0.6);
+
+    const inwardSpeed = barge.vx * nx + barge.vy * ny;
+    if (inwardSpeed < 0) {
+      const impactSpeed = -inwardSpeed;
+      barge.vx -= (1 + restitution) * inwardSpeed * nx;
+      barge.vy -= (1 + restitution) * inwardSpeed * ny;
+      const hull = getBargeHullState(barge);
+      barge.hullIntegrity = Math.max(0, hull.integrity - Math.max(8, impactSpeed * 2.6));
+      playHazardImpact();
+    } else {
+      barge.vx += nx * 10;
+      barge.vy += ny * 10;
+      const hull = getBargeHullState(barge);
+      barge.hullIntegrity = Math.max(0, hull.integrity - 5);
+      playHazardImpact();
+    }
+  }
+  return collided;
+}
+
+function drawRotatingBarriers(targetContext) {
+  for (const barrier of gameState.rotatingBarriers) {
+    const halfLen = barrier.length / 2;
+    targetContext.save();
+
+    // Swept path ring
+    targetContext.beginPath();
+    targetContext.arc(barrier.x, barrier.y, halfLen, 0, Math.PI * 2);
+    targetContext.setLineDash([4, 6]);
+    strokeInk(targetContext, "rgba(143, 63, 45, 0.25)", 1);
+    targetContext.setLineDash([]);
+
+    // Rotating boom arm
+    targetContext.translate(barrier.x, barrier.y);
+    targetContext.rotate(barrier.angle);
+    targetContext.fillStyle = "#6e4726";
+    targetContext.fillRect(-halfLen, -barrier.thickness / 2, barrier.length, barrier.thickness);
+    targetContext.strokeStyle = "#3a2411";
+    targetContext.lineWidth = 1.4;
+    targetContext.strokeRect(-halfLen, -barrier.thickness / 2, barrier.length, barrier.thickness);
+
+    // Warning stripes along arm
+    const stripeCount = 5;
+    const stripeSpacing = barrier.length / stripeCount;
+    targetContext.fillStyle = "rgba(189, 70, 52, 0.72)";
+    for (let i = 0; i < stripeCount; i += 2) {
+      targetContext.fillRect(
+        -halfLen + i * stripeSpacing + 2,
+        -barrier.thickness / 2 + 1,
+        stripeSpacing - 4,
+        barrier.thickness - 2
+      );
+    }
+
+    // Center brass pivot hub
+    targetContext.beginPath();
+    targetContext.arc(0, 0, barrier.thickness * 0.9, 0, Math.PI * 2);
+    fillBrass(targetContext, chartStyle.brass);
+    strokeInk(targetContext, "#3a2411", 1.5);
+    targetContext.restore();
+
+    if (barrier.label) {
+      drawMonospaceText(targetContext, barrier.label, barrier.x, barrier.y - halfLen - 10, {
+        size: 6.5,
+        weight: "bold",
+        color: "#7a3022",
+        align: "center",
+        baseline: "middle",
+      });
+    }
+  }
+}
+
+function updateDangerZones(deltaSeconds) {
+  for (const zone of gameState.dangerZones) {
+    zone.phase = ((zone.phase ?? 0) + (zone.swirlSpeed ?? 1.8) * deltaSeconds) % (Math.PI * 2);
+  }
+}
+
+function applyDangerZoneEffects(barge, deltaSeconds) {
+  if (isBargeDocked(barge) || gameState.dangerZones.length === 0) {
+    return;
+  }
+  const bargeRadius = barge.collisionRadius ?? (barge.beam ?? 42) / 2;
+  for (const zone of gameState.dangerZones) {
+    const dx = barge.x - zone.x;
+    const dy = barge.y - zone.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < zone.radius + bargeRadius * 0.4) {
+      const hull = getBargeHullState(barge);
+      barge.hullIntegrity = Math.max(0, hull.integrity - (zone.damagePerSecond ?? 12) * deltaSeconds);
+      // Slight swirl turbulence inside danger zone
+      const nx = dist > 0.001 ? dx / dist : 0;
+      const ny = dist > 0.001 ? dy / dist : 1;
+      barge.forceX = (barge.forceX ?? 0) + (-ny * 180);
+      barge.forceY = (barge.forceY ?? 0) + (nx * 180);
+      playDangerZonePulse();
+    }
+  }
+}
+
+function drawDangerZones(targetContext) {
+  for (const zone of gameState.dangerZones) {
+    targetContext.save();
+    const pulse = 0.85 + 0.15 * Math.sin(zone.phase ?? 0);
+    targetContext.beginPath();
+    targetContext.arc(zone.x, zone.y, zone.radius, 0, Math.PI * 2);
+    targetContext.fillStyle = `rgba(166, 54, 43, ${0.1 * pulse})`;
+    targetContext.fill();
+    targetContext.setLineDash([6, 4]);
+    strokeInk(targetContext, "rgba(166, 54, 43, 0.72)", 1.5);
+    targetContext.setLineDash([]);
+
+    for (let ring = 0.72; ring >= 0.36; ring -= 0.36) {
+      targetContext.beginPath();
+      targetContext.arc(
+        zone.x,
+        zone.y,
+        zone.radius * ring,
+        zone.phase ?? 0,
+        (zone.phase ?? 0) + Math.PI * 1.3
+      );
+      strokeInk(targetContext, "rgba(166, 54, 43, 0.45)", 1.2);
+    }
+
+    drawMonospaceText(targetContext, zone.label ?? "DANGER ZONE", zone.x, zone.y, {
+      size: 6.5,
+      weight: "bold",
+      color: "#8f3f2d",
+      align: "center",
+      baseline: "middle",
+    });
+    targetContext.restore();
+  }
+}
+
 function getMooringBounds(mooring) {
   const maxDockingSpeed = mooring.maxDockingSpeed ?? 8;
   if (
@@ -1655,6 +2019,39 @@ function updateCapstanHaul(capstan, deltaSeconds) {
   barge.forceY = forceY + Math.cos(azimuthRadians) * tension;
 }
 
+function evaluateBearingSafety(capstan) {
+  const barge = getAssignedBarge(capstan);
+  if (!barge || isBargeDocked(barge)) {
+    return false;
+  }
+  const azimuthRadians = (capstan.haulingAzimuth * Math.PI) / 180;
+  const haulDirX = -Math.sin(azimuthRadians);
+  const haulDirY = Math.cos(azimuthRadians);
+  const probeRadius = (barge.collisionRadius ?? 18) * 0.85;
+
+  for (const stepDist of [36, 72, 108]) {
+    const px = barge.x + haulDirX * stepDist;
+    const py = barge.y + haulDirY * stepDist;
+
+    for (const shoal of gameState.shoals) {
+      if (findCircleShoalCollision(px, py, probeRadius, shoal)) {
+        return true;
+      }
+    }
+    for (const danger of gameState.dangerZones) {
+      if (Math.hypot(px - danger.x, py - danger.y) < danger.radius + probeRadius * 0.5) {
+        return true;
+      }
+    }
+    for (const obs of gameState.movingObstacles) {
+      if (Math.hypot(px - obs.x, py - obs.y) < obs.radius + probeRadius) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function drawBearingIndicator(targetContext, capstan) {
   const { x, y } = capstan;
   const radius = capstan.radius ?? 34;
@@ -1729,13 +2126,18 @@ function drawBearingIndicator(targetContext, capstan) {
   );
   strokeInk(targetContext, chartStyle.brass, 1.2);
 
+  const bearingHazard = evaluateBearingSafety(capstan);
+
   drawProjectionLine(
     targetContext,
     x,
     y,
     endpointX,
     endpointY,
-    { color: "rgba(91, 62, 34, 0.62)", width: 1.1 }
+    {
+      color: bearingHazard ? "rgba(166, 54, 43, 0.85)" : "rgba(91, 62, 34, 0.62)",
+      width: bearingHazard ? 1.8 : 1.1,
+    }
   );
 
   targetContext.save();
@@ -1767,15 +2169,18 @@ function drawBearingIndicator(targetContext, capstan) {
 
   const labelAngle = arcStart + bearingRadians / 2;
   const labelRadius = arcRadius + 12;
+  const labelText = bearingHazard
+    ? `AZ ${String(azimuth).padStart(3, "0")}° HAZARD`
+    : `AZ ${String(azimuth).padStart(3, "0")}°`;
   drawMonospaceText(
     targetContext,
-    `AZ ${String(azimuth).padStart(3, "0")}°`,
+    labelText,
     x + Math.cos(labelAngle) * labelRadius,
     y + Math.sin(labelAngle) * labelRadius,
     {
       size: 10,
       weight: "bold",
-      color: chartStyle.sepiaInk,
+      color: bearingHazard ? "#8f3f2d" : chartStyle.sepiaInk,
       align: "center",
       baseline: "middle",
     }
@@ -2139,7 +2544,15 @@ function handleKeyDown(event) {
   if (gameState.gamestate === "start") {
     if (!event.repeat && (event.key === "Enter" || event.code === "Space" || event.key === " ")) {
       event.preventDefault();
-      startGame(gameState.currentlevel);
+      startGame(selectedStartLevel);
+    }
+    return;
+  }
+
+  if (gameState.gamestate === "level-intro") {
+    if (!event.repeat && (event.key === "Enter" || event.code === "Space" || event.key === " ")) {
+      event.preventDefault();
+      beginLevelPlayFromIntro();
     }
     return;
   }
@@ -2557,9 +2970,15 @@ function createParchmentBackground(width, height, pixelRatio) {
     centerY,
     radius * 1.1
   );
-  paper.addColorStop(0, "#f3e8cb");
-  paper.addColorStop(0.68, "#e8d7b2");
-  paper.addColorStop(1, "#c2a073");
+  if (gameState.currentlevel === 2) {
+    paper.addColorStop(0, "#dbe6e3");
+    paper.addColorStop(0.68, "#c3d4d0");
+    paper.addColorStop(1, "#8da39e");
+  } else {
+    paper.addColorStop(0, "#f3e8cb");
+    paper.addColorStop(0.68, "#e8d7b2");
+    paper.addColorStop(1, "#c2a073");
+  }
   backgroundContext.fillStyle = paper;
   backgroundContext.fillRect(0, 0, width, height);
 
@@ -2770,36 +3189,40 @@ function initializeCrossCurrentStraitLevel() {
     return;
   }
 
-  const capstanX = canvasWidth * 0.18;
-  const capstanY = canvasHeight * 0.58;
-  const bargeX = canvasWidth * 0.82;
-  const bargeY = canvasHeight * 0.58;
-  const bargeLength = Math.min(108, Math.max(72, canvasWidth * 0.32));
-  const bargeBeam = Math.min(42, Math.max(30, canvasWidth * 0.13));
+  const capstanX = canvasWidth * 0.14;
+  const capstanY = canvasHeight * 0.54;
+  const bargeX = canvasWidth * 0.85;
+  const bargeY = canvasHeight * 0.25;
+  const bargeLength = Math.min(104, Math.max(68, canvasWidth * 0.28));
+  const bargeBeam = Math.min(38, Math.max(28, canvasWidth * 0.11));
   const berthWidth = Math.min(150, Math.max(96, canvasWidth * 0.3));
-  const berthHeight = Math.min(120, Math.max(72, canvasHeight * 0.14));
+  const berthHeight = Math.min(116, Math.max(70, canvasHeight * 0.14));
   const berthX = Math.max(8, canvasWidth * 0.04);
-  const berthY = Math.min(canvasHeight - berthHeight - 8, canvasHeight * 0.75);
+  const berthY = Math.min(canvasHeight - berthHeight - 8, canvasHeight * 0.77);
   const chainDistance = Math.hypot(bargeX - capstanX, bargeY - capstanY);
-  const currentRadius = Math.hypot(canvasWidth * 0.3, canvasHeight * 0.16);
+  const currentRadius = Math.hypot(canvasWidth * 0.24, canvasHeight * 0.15);
+  const boomLength = Math.min(112, Math.max(66, canvasWidth * 0.15));
+  const buoyRadius = Math.min(15, Math.max(10, Math.min(canvasWidth, canvasHeight) * 0.025));
 
-  gameState.stormduration = 210;
-  gameState.ambienttemperaturecycle = 90;
+  gameState.stormduration = 225;
+  gameState.ambienttemperaturecycle = 100;
   gameState.capstans = [{
     x: capstanX,
     y: capstanY,
     radius: 31,
     rotation: 0,
     toothCount: 16,
-    haulingAzimuth: 90,
-    pawlEngaged: false,
-    passiveBackdriveRate: 4,
+    haulingAzimuth: (
+      (Math.atan2(bargeX - capstanX, capstanY - bargeY) * 180) / Math.PI + 360
+    ) % 360,
+    pawlEngaged: true,
+    passiveBackdriveRate: 3,
     backdriveAccumulator: 0,
     assignedBargeIndex: 0,
-    chainLength: chainDistance + 3,
+    chainLength: chainDistance + 18,
     chainTakeUpPerTooth: 5,
     chainStiffness: 28,
-    maxHaulForce: 1400,
+    maxHaulForce: 1450,
   }];
   gameState.barges = [{
     x: bargeX,
@@ -2810,52 +3233,128 @@ function initializeCrossCurrentStraitLevel() {
     length: bargeLength,
     beam: bargeBeam,
     collisionRadius: bargeBeam / 2,
-    mass: 1000,
-    waterDrag: 0.2,
+    mass: 980,
+    waterDrag: 0.22,
     alignmentRate: 2.8,
     hullIntegrity: 100,
     maxHullIntegrity: 100,
   }];
   gameState.shoals = [
+    // Central Reef Island splitting North & South straits
     {
       vertices: [
-        { x: canvasWidth * 0.08, y: canvasHeight * 0.3 },
-        { x: canvasWidth * 0.9, y: canvasHeight * 0.3 },
-        { x: canvasWidth * 0.86, y: canvasHeight * 0.4 },
-        { x: canvasWidth * 0.67, y: canvasHeight * 0.46 },
-        { x: canvasWidth * 0.42, y: canvasHeight * 0.43 },
-        { x: canvasWidth * 0.16, y: canvasHeight * 0.46 },
-        { x: canvasWidth * 0.06, y: canvasHeight * 0.39 },
+        { x: canvasWidth * 0.42, y: canvasHeight * 0.42 },
+        { x: canvasWidth * 0.57, y: canvasHeight * 0.41 },
+        { x: canvasWidth * 0.60, y: canvasHeight * 0.54 },
+        { x: canvasWidth * 0.55, y: canvasHeight * 0.64 },
+        { x: canvasWidth * 0.41, y: canvasHeight * 0.62 },
+        { x: canvasWidth * 0.38, y: canvasHeight * 0.51 },
       ],
     },
+    // North-West Headland narrowing North Strait
     {
       vertices: [
-        { x: canvasWidth * 0.56, y: canvasHeight * 0.82 },
-        { x: canvasWidth * 0.7, y: canvasHeight * 0.78 },
-        { x: canvasWidth * 0.9, y: canvasHeight * 0.84 },
-        { x: canvasWidth * 0.94, y: canvasHeight * 0.96 },
-        { x: canvasWidth * 0.56, y: canvasHeight * 0.96 },
+        { x: canvasWidth * 0.06, y: canvasHeight * 0.14 },
+        { x: canvasWidth * 0.30, y: canvasHeight * 0.15 },
+        { x: canvasWidth * 0.33, y: canvasHeight * 0.25 },
+        { x: canvasWidth * 0.24, y: canvasHeight * 0.31 },
+        { x: canvasWidth * 0.08, y: canvasHeight * 0.29 },
+      ],
+    },
+    // South-East Reef narrowing South Strait
+    {
+      vertices: [
+        { x: canvasWidth * 0.67, y: canvasHeight * 0.76 },
+        { x: canvasWidth * 0.90, y: canvasHeight * 0.75 },
+        { x: canvasWidth * 0.94, y: canvasHeight * 0.92 },
+        { x: canvasWidth * 0.65, y: canvasHeight * 0.92 },
       ],
     },
   ];
   gameState.currentzones = [
     {
-      x: canvasWidth * 0.37,
-      y: canvasHeight * 0.58,
+      x: canvasWidth * 0.52,
+      y: canvasHeight * 0.28,
       radius: currentRadius,
-      vx: 0.8,
-      vy: 10,
-      oscillationFrequency: 0.03,
+      vx: 1.5,
+      vy: 6.5,
+      oscillationFrequency: 0.025,
       phase: Math.PI / 2,
     },
     {
-      x: canvasWidth * 0.67,
-      y: canvasHeight * 0.58,
+      x: canvasWidth * 0.46,
+      y: canvasHeight * 0.74,
       radius: currentRadius,
-      vx: -0.8,
-      vy: -10,
-      oscillationFrequency: 0.03,
+      vx: -1.5,
+      vy: -6.5,
+      oscillationFrequency: 0.025,
       phase: Math.PI / 2,
+    },
+  ];
+  gameState.movingObstacles = [
+    {
+      startX: canvasWidth * 0.68,
+      startY: canvasHeight * 0.20,
+      endX: canvasWidth * 0.68,
+      endY: canvasHeight * 0.38,
+      x: canvasWidth * 0.68,
+      y: canvasHeight * 0.20,
+      radius: buoyRadius,
+      speed: 0.95,
+      phase: 0,
+      label: "DRIFT BUOY",
+    },
+    {
+      startX: canvasWidth * 0.29,
+      startY: canvasHeight * 0.47,
+      endX: canvasWidth * 0.29,
+      endY: canvasHeight * 0.71,
+      x: canvasWidth * 0.29,
+      y: canvasHeight * 0.71,
+      radius: buoyRadius,
+      speed: 0.85,
+      phase: Math.PI,
+      label: "DRIFT BUOY",
+    },
+  ];
+  gameState.rotatingBarriers = [
+    {
+      x: canvasWidth * 0.49,
+      y: canvasHeight * 0.28,
+      length: boomLength,
+      thickness: 10,
+      angle: 0.4,
+      angularVelocity: 0.55,
+      label: "NORTH BOOM",
+    },
+    {
+      x: canvasWidth * 0.49,
+      y: canvasHeight * 0.74,
+      length: boomLength,
+      thickness: 10,
+      angle: 1.8,
+      angularVelocity: -0.48,
+      label: "SOUTH BOOM",
+    },
+  ];
+  gameState.dangerZones = [
+    {
+      x: canvasWidth * 0.76,
+      y: canvasHeight * 0.56,
+      radius: Math.min(44, Math.max(24, Math.min(canvasWidth, canvasHeight) * 0.075)),
+      damagePerSecond: 14,
+      swirlSpeed: 2.1,
+      phase: 0,
+      label: "REEF BOIL",
+    },
+    {
+      x: canvasWidth * 0.33,
+      y: canvasHeight * 0.84,
+      radius: Math.min(38, Math.max(22, Math.min(canvasWidth, canvasHeight) * 0.065)),
+      damagePerSecond: 14,
+      swirlSpeed: -2.0,
+      phase: 1.2,
+      label: "REEF BOIL",
     },
   ];
   gameState.moorings = [{
@@ -3348,6 +3847,14 @@ function setGameOutcome(outcome) {
     const breakdown = computeLevelScoreBreakdown();
     gameState.levelScoreBreakdown = breakdown;
     gameState.score += breakdown.levelTotal;
+    if (!gameState.completedLevels.includes(gameState.currentlevel)) {
+      gameState.completedLevels.push(gameState.currentlevel);
+    }
+    const nextUnlocked = Math.min(maximumCampaignLevel, gameState.currentlevel + 1);
+    if (nextUnlocked > gameState.highestUnlockedLevel) {
+      gameState.highestUnlockedLevel = nextUnlocked;
+    }
+    saveProgress(gameState.highestUnlockedLevel, gameState.completedLevels);
     if (gameState.score > gameState.bestScore) {
       gameState.bestScore = gameState.score;
       saveBestScore(gameState.bestScore);
@@ -3355,6 +3862,10 @@ function setGameOutcome(outcome) {
     updateScoreHud();
     playOutcomeChime(true);
   } else if (outcome === "campaign-cleared") {
+    if (!gameState.completedLevels.includes(gameState.currentlevel)) {
+      gameState.completedLevels.push(gameState.currentlevel);
+      saveProgress(gameState.highestUnlockedLevel, gameState.completedLevels);
+    }
     if (gameState.score > gameState.bestScore) {
       gameState.bestScore = gameState.score;
       saveBestScore(gameState.bestScore);
@@ -3405,6 +3916,9 @@ function loadLevel(levelNumber) {
   gameState.barges = [];
   gameState.shoals = [];
   gameState.currentzones = [];
+  gameState.movingObstacles = [];
+  gameState.rotatingBarriers = [];
+  gameState.dangerZones = [];
   gameState.moorings = [];
   gameState.levelScoreBreakdown = null;
   levelSnapshot = null;
@@ -3420,10 +3934,18 @@ function loadLevel(levelNumber) {
   } else {
     initializeMagneticMaelstromLevel();
   }
+
+  if (canvasWidth > 0 && canvasHeight > 0) {
+    backgroundCanvas = createParchmentBackground(
+      canvasWidth,
+      canvasHeight,
+      canvasPixelRatio || window.devicePixelRatio || 1
+    );
+  }
 }
 
 function beginCurrentLevel() {
-  gameState.gamestate = "playing";
+  gameState.gamestate = gameState.currentlevel === 2 ? "level-intro" : "playing";
   gameState.stormtimer = gameState.stormduration;
   gameState.ambienttemp = ambientTemperatureMean;
   gameState.ambienttemperaturephase = 0;
@@ -3435,6 +3957,18 @@ function beginCurrentLevel() {
   gameState.particles.length = 0;
   pendingCrankInputs.length = 0;
   crankInputCooldown = 0;
+  if (gameState.gamestate === "level-intro") {
+    playLevelIntroChime();
+  }
+  syncOverlayUI();
+}
+
+function beginLevelPlayFromIntro() {
+  if (gameState.gamestate !== "level-intro") {
+    return;
+  }
+  unlockSoundAudio();
+  gameState.gamestate = "playing";
   syncOverlayUI();
 }
 
@@ -3906,32 +4440,22 @@ function drawCrossCurrentTutorial(targetContext) {
     return;
   }
 
-  const contracting = Math.cos(gameState.ambienttemperaturephase) < 0;
-  const coldPeak = contracting && gameState.ambienttemp <= ambientTemperatureMean - 8;
-  const temperatureAdvice = coldPeak
-    ? "COLD PEAK / PAWL ON"
-    : contracting
-      ? "COOLING / ENGAGE PAWL"
-      : "WARMING / SLACK OK";
-  const temperatureColor = contracting ? "#963f2d" : "#315c66";
-
   targetContext.save();
-  targetContext.fillStyle = "rgba(239, 226, 198, 0.9)";
-  targetContext.fillRect(panelX, panelY, panelWidth, 80);
+  targetContext.fillStyle = "rgba(219, 230, 227, 0.92)";
+  targetContext.fillRect(panelX, panelY, panelWidth, 66);
   targetContext.strokeStyle = chartStyle.sepiaMuted;
   targetContext.lineWidth = 0.8;
-  targetContext.strokeRect(panelX, panelY, panelWidth, 80);
+  targetContext.strokeRect(panelX, panelY, panelWidth, 66);
   [
-    "CHART 02 / CROSS-CURRENT",
-    "W/S AIM INTO THE SET",
-    "SPACE LOCKS THE PAWL",
-    `TEMP ${gameState.ambienttemp.toFixed(1)} C`,
-    temperatureAdvice,
+    "CHART 02 / DEEP STRAIT",
+    "NORTH OR SOUTH CHANNEL",
+    "TIME BUOYS & BOOMS",
+    "AVOID REEF BOIL ZONES",
   ].forEach((line, index) => {
-    drawMonospaceText(targetContext, line, panelX + 6, panelY + 10 + index * 14, {
+    drawMonospaceText(targetContext, line, panelX + 6, panelY + 11 + index * 14, {
       size: index === 0 ? 7 : 7.2,
-      weight: index === 0 || index === 4 ? "bold" : "normal",
-      color: index === 0 ? chartStyle.sepiaInk : index === 4 ? temperatureColor : "#315c66",
+      weight: index === 0 ? "bold" : "normal",
+      color: index === 0 ? chartStyle.sepiaInk : "#315c66",
       baseline: "middle",
       maxWidth: Math.max(0, panelWidth - 12),
     });
@@ -4292,8 +4816,18 @@ function update(deltaSeconds) {
   gameState.ambienttemp = ambientTemperatureMean
     + ambientTemperatureAmplitude * Math.sin(gameState.ambienttemperaturephase);
 
+  if (dangerPulseCooldown > 0) {
+    dangerPulseCooldown = Math.max(0, dangerPulseCooldown - deltaSeconds);
+  }
+  if (hazardImpactCooldown > 0) {
+    hazardImpactCooldown = Math.max(0, hazardImpactCooldown - deltaSeconds);
+  }
+
   processCrankInputBuffer(deltaSeconds);
   updateCurrentZones(deltaSeconds);
+  updateMovingObstacles(deltaSeconds);
+  updateRotatingBarriers(deltaSeconds);
+  updateDangerZones(deltaSeconds);
   for (const capstan of gameState.capstans) {
     updateCapstanHaul(capstan, deltaSeconds);
   }
@@ -4302,6 +4836,9 @@ function update(deltaSeconds) {
     updateBarge(barge, deltaSeconds);
     emitBargeWakeParticles(barge, deltaSeconds);
     resolveBargeShoalCollisions(barge);
+    resolveBargeMovingObstacleCollisions(barge);
+    resolveBargeRotatingBarrierCollisions(barge);
+    applyDangerZoneEffects(barge, deltaSeconds);
     tryDockBarge(barge, index);
   }
 
@@ -4324,9 +4861,12 @@ function render() {
   }
 
   drawShoals(context);
+  drawDangerZones(context);
   drawMoorings(context);
   drawCurrentZones(context);
   drawCurrentStreamlines(context);
+  drawRotatingBarriers(context);
+  drawMovingObstacles(context);
 
   for (const capstan of gameState.capstans) {
     drawCapstanChain(context, capstan);
@@ -4383,6 +4923,7 @@ function frame(timestamp) {
 
 const uiElements = {
   hudBar: document.getElementById("hud-bar"),
+  hudLevelValue: document.getElementById("hud-level-value"),
   hudScoreValue: document.getElementById("hud-score-value"),
   btnSound: document.getElementById("btn-sound"),
   btnPause: document.getElementById("btn-pause"),
@@ -4403,10 +4944,12 @@ const uiElements = {
   levelPicker: document.getElementById("level-picker"),
   levelPickerButtons: document.getElementById("level-picker-buttons"),
   btnPlay: document.getElementById("btn-play"),
+  btnBeginLevel: document.getElementById("btn-begin-level"),
   btnResume: document.getElementById("btn-resume"),
   btnNextLevel: document.getElementById("btn-next-level"),
   btnOverlayRestart: document.getElementById("btn-overlay-restart"),
   btnMainMenu: document.getElementById("btn-main-menu"),
+  btnReplayIntro: document.getElementById("replayBtn"),
 };
 
 let touchHoldIntervalId = null;
@@ -4425,6 +4968,9 @@ function stopTouchHold() {
 function updateScoreHud() {
   if (uiElements.hudScoreValue) {
     uiElements.hudScoreValue.textContent = String(gameState.score).padStart(4, "0");
+  }
+  if (uiElements.hudLevelValue) {
+    uiElements.hudLevelValue.textContent = String(gameState.currentlevel).padStart(2, "0");
   }
 }
 
@@ -4494,18 +5040,28 @@ function renderLevelPicker() {
   if (!container) {
     return;
   }
+  if (selectedStartLevel > gameState.highestUnlockedLevel) {
+    selectedStartLevel = gameState.highestUnlockedLevel;
+  }
   container.innerHTML = "";
   for (let level = 1; level <= maximumCampaignLevel; level += 1) {
+    const unlocked = level <= gameState.highestUnlockedLevel;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `level-chip${level === selectedStartLevel ? " selected" : ""}`;
-    btn.textContent = String(level);
-    btn.setAttribute("aria-label", `Select Chart ${level}`);
-    btn.addEventListener("click", () => {
-      selectedStartLevel = level;
-      loadLevel(level);
-      renderLevelPicker();
-    });
+    btn.disabled = !unlocked;
+    btn.className = `level-chip${level === selectedStartLevel ? " selected" : ""}${unlocked ? "" : " locked"}`;
+    btn.textContent = unlocked ? String(level) : `${level}🔒`;
+    btn.setAttribute(
+      "aria-label",
+      unlocked ? `Select Chart ${level}` : `Chart ${level} locked`
+    );
+    if (unlocked) {
+      btn.addEventListener("click", () => {
+        selectedStartLevel = level;
+        loadLevel(level);
+        renderLevelPicker();
+      });
+    }
     container.appendChild(btn);
   }
 }
@@ -4525,6 +5081,7 @@ function formatScoreBreakdownHtml(breakdown, totalScore, bestScore) {
 function syncOverlayUI() {
   const state = gameState.gamestate;
   const isPlaying = state === "playing";
+  updateScoreHud();
 
   if (uiElements.hudBar) {
     uiElements.hudBar.classList.toggle("hidden", state === "start");
@@ -4553,10 +5110,12 @@ function syncOverlayUI() {
   uiElements.scoreBreakdown?.classList.add("hidden");
   uiElements.levelPicker?.classList.add("hidden");
   uiElements.btnPlay?.classList.add("hidden");
+  uiElements.btnBeginLevel?.classList.add("hidden");
   uiElements.btnResume?.classList.add("hidden");
   uiElements.btnNextLevel?.classList.add("hidden");
   uiElements.btnOverlayRestart?.classList.add("hidden");
   uiElements.btnMainMenu?.classList.add("hidden");
+  uiElements.btnReplayIntro?.classList.add("hidden");
 
   if (state === "start") {
     uiElements.overlayKicker.textContent = "NAUTICAL NAVIGATION PUZZLE";
@@ -4566,7 +5125,26 @@ function syncOverlayUI() {
     uiElements.startInstructions?.classList.remove("hidden");
     uiElements.levelPicker?.classList.remove("hidden");
     uiElements.btnPlay?.classList.remove("hidden");
+    uiElements.btnReplayIntro?.classList.remove("hidden");
     renderLevelPicker();
+    return;
+  }
+
+  if (state === "level-intro") {
+    uiElements.overlayKicker.textContent = `CHART ${String(gameState.currentlevel).padStart(2, "0")} — ADVANCED NAVIGATION`;
+    uiElements.overlayTitle.textContent = "DEEP STRAIT PASSAGE";
+    uiElements.overlaySubtitle.textContent = "Choose the North or South strait around the central reef. Time your cranks past moving buoys, rotating harbor booms, and boiling reef danger zones.";
+    if (uiElements.scoreBreakdown) {
+      uiElements.scoreBreakdown.innerHTML = [
+        `<div class="score-row"><span>Paths</span><span>North &amp; South Narrow Straits</span></div>`,
+        `<div class="score-row"><span>Moving Hazards</span><span>Patrolling Drift Buoys</span></div>`,
+        `<div class="score-row"><span>Timed Gates</span><span>Rotating Harbor Booms</span></div>`,
+        `<div class="score-row"><span>Danger Zones</span><span>Reef Boil (Continuous Damage)</span></div>`,
+      ].join("");
+      uiElements.scoreBreakdown.classList.remove("hidden");
+    }
+    uiElements.btnBeginLevel?.classList.remove("hidden");
+    uiElements.btnMainMenu?.classList.remove("hidden");
     return;
   }
 
@@ -4652,6 +5230,7 @@ function setupUIControls() {
   uiElements.btnRestart?.addEventListener("click", restartLevel);
 
   uiElements.btnPlay?.addEventListener("click", () => startGame(selectedStartLevel));
+  uiElements.btnBeginLevel?.addEventListener("click", beginLevelPlayFromIntro);
   uiElements.btnResume?.addEventListener("click", resumeGame);
   uiElements.btnNextLevel?.addEventListener("click", advanceLevel);
   uiElements.btnOverlayRestart?.addEventListener("click", restartLevel);

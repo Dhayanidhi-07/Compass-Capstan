@@ -3,15 +3,104 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-    <title>Compass Capstan</title>
+    <title>COMPASS CAPSTAN | ZERO MERCY</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Montserrat:wght@400;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
+    <script src="intro.js" defer></script>
     <script src="game.js" defer></script>
   </head>
   <body>
+    <div class="film-grain" aria-hidden="true"></div>
+
+    <!-- Top Controls for Cinematic Intro -->
+    <div class="intro-top-controls" id="topControls">
+      <button class="intro-pill-btn" id="soundToggle" type="button" title="Toggle Cinematic Audio">
+        <span id="soundIcon">🔇</span> <span id="soundLabel">SOUND OFF</span>
+      </button>
+      <button class="intro-pill-btn" id="skipBtn" type="button">SKIP INTRO ▸▸</button>
+    </div>
+
+    <!-- Cinematic Intro Overlay -->
+    <section id="intro-stage" aria-label="Loading intro">
+      <div class="crimson-spotlight" id="spotlight"></div>
+
+      <!-- Step 1: Opener -->
+      <div class="opener-text" id="openerText">A ZERO MERCY ORIGINAL</div>
+
+      <!-- Step 2 & 3: Main Brand + Capstan Compass Emblem + Game Title -->
+      <div class="hero-stack">
+        <div class="brand-block" id="brandBlock">
+          <h1 class="brand-title" id="brandTitle">ZERO MERCY</h1>
+          <p class="brand-tagline" id="brandTagline">NO RETREAT • NO SURRENDER</p>
+        </div>
+
+        <!-- Custom Dark Crimson Maritime Compass & Capstan SVG Emblem -->
+        <div class="emblem-wrapper" id="emblemWrapper">
+          <svg viewBox="0 0 240 240" width="100%" height="100%" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <radialGradient id="capstanCore" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#2a0609" />
+                <stop offset="70%" stop-color="#111111" />
+                <stop offset="100%" stop-color="#050505" />
+              </radialGradient>
+              <linearGradient id="crimsonMetal" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#ff2a36" />
+                <stop offset="50%" stop-color="#e50914" />
+                <stop offset="100%" stop-color="#7a0007" />
+              </linearGradient>
+              <linearGradient id="steelRim" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.7" />
+                <stop offset="50%" stop-color="#666666" stop-opacity="0.4" />
+                <stop offset="100%" stop-color="#1a1a1a" stop-opacity="0.9" />
+              </linearGradient>
+            </defs>
+
+            <circle cx="120" cy="120" r="106" fill="url(#capstanCore)" stroke="url(#steelRim)" stroke-width="2.5" />
+            <circle cx="120" cy="120" r="94" stroke="#e50914" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4 6" class="emblem-ring-spin" />
+
+            <g stroke="url(#steelRim)" stroke-width="4" stroke-linecap="round">
+              <line x1="120" y1="12" x2="120" y2="34" />
+              <line x1="120" y1="206" x2="120" y2="228" />
+              <line x1="12" y1="120" x2="34" y2="120" />
+              <line x1="206" y1="120" x2="228" y2="120" />
+              <line x1="43" y1="43" x2="59" y2="59" />
+              <line x1="181" y1="181" x2="197" y2="197" />
+              <line x1="197" y1="43" x2="181" y2="59" />
+              <line x1="59" y1="181" x2="43" y2="197" />
+            </g>
+
+            <circle cx="120" cy="120" r="68" fill="#0b0b0b" stroke="#333333" stroke-width="3" />
+            <circle cx="120" cy="120" r="56" stroke="url(#crimsonMetal)" stroke-width="1.5" stroke-opacity="0.7" />
+
+            <g class="emblem-needle-pulse">
+              <polygon points="120,38 131,109 120,120 109,109" fill="url(#crimsonMetal)" />
+              <polygon points="120,202 131,131 120,120 109,131" fill="#d4d4d4" />
+              <polygon points="202,120 131,109 120,120 131,131" fill="#8c8c8c" />
+              <polygon points="38,120 109,109 120,120 109,131" fill="#8c8c8c" />
+            </g>
+
+            <circle cx="120" cy="120" r="16" fill="#090909" stroke="url(#crimsonMetal)" stroke-width="3" />
+            <circle cx="120" cy="120" r="5" fill="#e50914" />
+          </svg>
+        </div>
+
+        <div class="game-title-block" id="gameTitleBlock">
+          <h2 class="game-name">COMPASS CAPSTAN</h2>
+          <span class="game-meta">ZERO MERCY INTERACTIVE • LOADING COMPLETE</span>
+        </div>
+      </div>
+    </section>
+
     <main class="game-shell">
       <canvas id="game-canvas" aria-label="Compass Capstan nautical puzzle canvas"></canvas>
 
       <header id="hud-bar" class="hud-bar" aria-label="Game controls and score">
+        <div class="hud-pill hud-level-pill" aria-live="polite">
+          <span class="hud-label">CHART</span>
+          <span id="hud-level-value" class="hud-value">01</span>
+        </div>
         <div class="hud-pill hud-score-pill" aria-live="polite">
           <span class="hud-label">SCORE</span>
           <span id="hud-score-value" class="hud-value">0000</span>
@@ -84,10 +173,12 @@
 
           <div id="overlay-actions" class="overlay-actions">
             <button id="btn-play" class="primary-btn" type="button">PLAY</button>
+            <button id="btn-begin-level" class="primary-btn hidden" type="button">SET SAIL</button>
             <button id="btn-resume" class="primary-btn hidden" type="button">RESUME</button>
             <button id="btn-next-level" class="primary-btn hidden" type="button">NEXT LEVEL</button>
             <button id="btn-overlay-restart" class="secondary-btn hidden" type="button">RESTART</button>
             <button id="btn-main-menu" class="secondary-btn hidden" type="button">MAIN MENU</button>
+            <button id="replayBtn" class="secondary-btn" type="button">↻ REPLAY INTRO</button>
           </div>
         </div>
       </section>
